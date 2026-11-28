@@ -1,6 +1,7 @@
 #include <torch/extension.h>
 #include <cuda_bf16.h>
 #include "decode.cuh"
+#include "decode_kv4.cuh"
 #include "prefill.cuh"
 
 at::Tensor fused_attention(const at::Tensor& q, const at::Tensor& k, const at::Tensor& v) {
@@ -21,5 +22,40 @@ at::Tensor fused_attention(const at::Tensor& q, const at::Tensor& k, const at::T
   } else {
     launch_prefill_attention(q, k, v, out, B, H, Sq, Skv, d);
   }
+  return out;
+}
+
+at::Tensor fused_attention_kv4(const at::Tensor& q, const at::Tensor& k_rec, const at::Tensor& v_rec,
+                               const at::Tensor& scale_table, bool stub) {
+  TORCH_CHECK(q.is_cuda() && k_rec.is_cuda() && v_rec.is_cuda() && scale_table.is_cuda(),
+              "inputs must be CUDA tensors");
+  TORCH_CHECK(q.scalar_type() == at::kBFloat16, "q must be bfloat16");
+  TORCH_CHECK(k_rec.scalar_type() == at::kByte && v_rec.scalar_type() == at::kByte,
+              "k_rec and v_rec must be uint8 records");
+  TORCH_CHECK(scale_table.scalar_type() == at::kFloat && scale_table.numel() == 256,
+              "scale_table must be float32[256]");
+  TORCH_CHECK(q.dim() == 4 && q.size(2) == 1, "expected q of shape (B, H, 1, d)");
+
+  const int B   = q.size(0);
+  const int H   = q.size(1);
+  const int d   = q.size(3);
+  const int Skv = k_rec.size(2);
+  TORCH_CHECK(d == 64 || d == 128, "kv4 decode supports d = 64 or 128");
+  TORCH_CHECK(k_rec.size(3) == d / 2 + d / 16 && v_rec.sizes() == k_rec.sizes(),
+              "record width must be d/2 + d/16 bytes");
+  TORCH_CHECK(k_rec.is_contiguous() && v_rec.is_contiguous(), "records must be contiguous");
+
+  auto out = at::empty_like(q);
+  launch_decode_attention_kv4(q, k_rec, v_rec, scale_table, out, B, H, Skv, d, stub);
+  return out;
+}
+
+at::Tensor fused_attention_decode_stub(const at::Tensor& q, const at::Tensor& k, const at::Tensor& v) {
+  TORCH_CHECK(q.is_cuda() && k.is_cuda() && v.is_cuda(), "inputs must be CUDA tensors");
+  TORCH_CHECK(q.scalar_type() == at::kBFloat16, "inputs must be bfloat16");
+  TORCH_CHECK(q.dim() == 4 && q.size(2) == 1, "expected q of shape (B, H, 1, d)");
+
+  auto out = at::empty_like(q);
+  launch_decode_attention_stub(q, k, v, out, q.size(0), q.size(1), k.size(2), q.size(3));
   return out;
 }

@@ -21,3 +21,10 @@ PREFILL_SHAPES = [
 ]
 
 ALL_SHAPES = DECODE_SHAPES + PREFILL_SHAPES
+
+# Decode shapes for the 4 bit KV experiment (docs/kv4-decode.md): the five above
+# plus two long caches, where both formats are far larger than the L2 cache.
+KV4_DECODE_SHAPES = DECODE_SHAPES + [
+    (1, 16384, 128),
+    (1, 65536, 128),
+]
