@@ -5,10 +5,10 @@ from fused_attention import attention_reference, fused_attention
 from bench.shapes import BATCH, HEADS
 
 
-# DECODE_UNROLL picks the keys per loop pass in the decode partials kernel
-# (csrc/decode.cuh). The key counts leave a remainder for every unroll factor
+# DECODE_UNROLL picks the decode partials kernel (csrc/decode.cuh): 0 is the original,
+# 1, 2, 4 and 8 are the templated kernel with that many keys per loop pass. The key counts leave a remainder for every unroll factor
 # and every split, so the one key tail loop runs too.
-@pytest.mark.parametrize("unroll", [1, 2, 4, 8])
+@pytest.mark.parametrize("unroll", [0, 1, 2, 4, 8])
 @pytest.mark.parametrize("Skv", [33, 500, 2049, 4096])
 @pytest.mark.parametrize("d", [64, 128])
 def test_unrolled_decode_matches_reference(monkeypatch, unroll, Skv, d):

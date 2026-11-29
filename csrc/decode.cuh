@@ -74,7 +74,9 @@ __global__ void decode_partials_kernel(
 // it uses any of them, so their waits overlap, then updates the softmax once for the
 // group: m_new is the maximum over the old m and the U new scores, and the running
 // sums are rescaled once by alpha. Selected with DECODE_UNROLL (see decode_unroll).
-template <int U>
+// DPL, the elements each lane owns (d / 32), is a template parameter so every loop
+// has a constant trip count and kval, vval and acc can live in registers.
+template <int U, int DPL>
 __global__ void decode_partials_unrolled_kernel(
     const __nv_bfloat16* __restrict__ q,
     const __nv_bfloat16* __restrict__ k,
@@ -92,30 +94,32 @@ __global__ void decode_partials_unrolled_kernel(
     const int lo    = split * chunk;
     const int hi    = min(lo + chunk, Skv);
 
-    const int dpl = d / 32;
     const float inv_sqrt_d = rsqrtf((float)d);
     const __nv_bfloat16* qx = q + (size_t)bh * d;
-    float qreg[4];
+    float qreg[DPL];
 
 #pragma unroll
-    for (int r = 0; r < dpl; ++r)
+    for (int r = 0; r < DPL; ++r)
       qreg[r] = __bfloat162float(qx[lane + r * 32]);
 
     const __nv_bfloat16* kx = k + (size_t)bh * Skv * d;
     const __nv_bfloat16* vx = v + (size_t)bh * Skv * d;
 
-    float m = -INFINITY, l = 0.f, acc[4] = {0.f, 0.f, 0.f, 0.f};
+    float m = -INFINITY, l = 0.f, acc[DPL];
+#pragma unroll
+    for (int r = 0; r < DPL; ++r)
+      acc[r] = 0.f;
 
     int j = lo;
     for (; j + U <= hi; j += U) {
       // 1. Every load of the group, before anything reads one.
-      float kval[U][4], vval[U][4];
+      float kval[U][DPL], vval[U][DPL];
 #pragma unroll
       for (int u = 0; u < U; ++u) {
         const __nv_bfloat16* kj = kx + (size_t)(j + u) * d;
         const __nv_bfloat16* vj = vx + (size_t)(j + u) * d;
 #pragma unroll
-        for (int r = 0; r < dpl; ++r) {
+        for (int r = 0; r < DPL; ++r) {
           kval[u][r] = __bfloat162float(kj[lane + r * 32]);
           vval[u][r] = __bfloat162float(vj[lane + r * 32]);
         }
@@ -127,7 +131,7 @@ __global__ void decode_partials_unrolled_kernel(
       for (int u = 0; u < U; ++u) {
         float part = 0.f;
 #pragma unroll
-        for (int r = 0; r < dpl; ++r)
+        for (int r = 0; r < DPL; ++r)
           part += qreg[r] * kval[u][r];
         s[u] = warp_reduce_sum(part) * inv_sqrt_d;
       }
@@ -149,7 +153,7 @@ __global__ void decode_partials_unrolled_kernel(
         l += p[u];
 
 #pragma unroll
-      for (int r = 0; r < dpl; ++r) {
+      for (int r = 0; r < DPL; ++r) {
         float t = acc[r] * alpha;
 #pragma unroll
         for (int u = 0; u < U; ++u)
@@ -166,7 +170,7 @@ __global__ void decode_partials_unrolled_kernel(
 
       float part = 0.f;
 #pragma unroll
-      for (int r = 0; r < dpl; ++r)
+      for (int r = 0; r < DPL; ++r)
         part += qreg[r] * __bfloat162float(kj[lane + r * 32]);
       float s = warp_reduce_sum(part) * inv_sqrt_d;
 
@@ -176,7 +180,7 @@ __global__ void decode_partials_unrolled_kernel(
       l = l * alpha + p;
 
 #pragma unroll
-      for (int r = 0; r < dpl; ++r)
+      for (int r = 0; r < DPL; ++r)
         acc[r] = acc[r] * alpha + p * __bfloat162float(vj[lane + r * 32]);
       m = m_new;
     }
@@ -187,7 +191,7 @@ __global__ void decode_partials_unrolled_kernel(
     float* acc_slot = acc_out + (size_t)slot * d;
 
 #pragma unroll
-    for (int r = 0; r < dpl; ++r)
+    for (int r = 0; r < DPL; ++r)
       acc_slot[lane + r * 32] = acc[r];
 }
 
@@ -229,13 +233,14 @@ inline int decode_num_splits(int bh, int Skv) {
   return n > cap ? cap : n;
 }
 
-// Keys per loop pass in the partials kernel. DECODE_UNROLL = 1 (the default) runs
-// decode_partials_kernel; 2, 4 or 8 run decode_partials_unrolled_kernel.
+// Keys per loop pass in the partials kernel. DECODE_UNROLL unset or 0 runs
+// decode_partials_kernel; 1, 2, 4 or 8 run decode_partials_unrolled_kernel with that
+// many keys per pass (1 is the one key loop with compile time loop bounds).
 inline int decode_unroll() {
   const char* e = std::getenv("DECODE_UNROLL");
-  if (!e) return 1;
+  if (!e) return 0;
   const int u = std::atoi(e);
-  TORCH_CHECK(u == 1 || u == 2 || u == 4 || u == 8, "DECODE_UNROLL must be 1, 2, 4 or 8");
+  TORCH_CHECK(u == 0 || u == 1 || u == 2 || u == 4 || u == 8, "DECODE_UNROLL must be 0, 1, 2, 4 or 8");
   return u;
 }
 
@@ -261,12 +266,23 @@ inline void launch_decode_attention(
   // Phase A 
   dim3 gridA(bh, num_splits);
   dim3 blockA(32);
+#define FA_LAUNCH_UNROLLED(U)                                                                          \
+  do {                                                                                                 \
+    TORCH_CHECK(d == 64 || d == 128, "DECODE_UNROLL needs d of 64 or 128");                            \
+    if (d == 64)                                                                                       \
+      decode_partials_unrolled_kernel<U, 2><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
+    else                                                                                               \
+      decode_partials_unrolled_kernel<U, 4><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
+  } while (0)
+
   switch (decode_unroll()) {
-    case 2:  decode_partials_unrolled_kernel<2><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); break;
-    case 4:  decode_partials_unrolled_kernel<4><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); break;
-    case 8:  decode_partials_unrolled_kernel<8><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); break;
+    case 1:  FA_LAUNCH_UNROLLED(1); break;
+    case 2:  FA_LAUNCH_UNROLLED(2); break;
+    case 4:  FA_LAUNCH_UNROLLED(4); break;
+    case 8:  FA_LAUNCH_UNROLLED(8); break;
     default: decode_partials_kernel<<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits);
   }
+#undef FA_LAUNCH_UNROLLED
 
   // Phase B 
   dim3 gridB(bh);
