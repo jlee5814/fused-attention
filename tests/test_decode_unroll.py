@@ -6,7 +6,7 @@ from bench.shapes import BATCH, HEADS
 
 
 # DECODE_UNROLL picks the decode partials kernel (csrc/decode.cuh): 0 is the original,
-# 1, 2, 4 and 8 are the templated kernel with that many keys per loop pass. The key counts leave a remainder for every unroll factor
+# 1, 2, 4 and 8 (unset means 8) are the templated kernel with that many keys per pass. The key counts leave a remainder for every unroll factor
 # and every split, so the one key tail loop runs too.
 @pytest.mark.parametrize("unroll", [0, 1, 2, 4, 8])
 @pytest.mark.parametrize("Skv", [33, 500, 2049, 4096])

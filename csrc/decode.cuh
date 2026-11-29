@@ -76,7 +76,10 @@ __global__ void decode_partials_kernel(
 // sums are rescaled once by alpha. Selected with DECODE_UNROLL (see decode_unroll).
 // DPL, the elements each lane owns (d / 32), is a template parameter so every loop
 // has a constant trip count and kval, vval and acc can live in registers.
-template <int U, int DPL>
+// STUB = true is build B (docs/kv4-decode.md): the same loads and scores with the
+// softmax removed. A key's weight is its score, nothing is rescaled and m stays 0, so
+// decode_combine_kernel scales every split by expf(0) = 1. Its output is not attention.
+template <int U, int DPL, bool STUB>
 __global__ void decode_partials_unrolled_kernel(
     const __nv_bfloat16* __restrict__ q,
     const __nv_bfloat16* __restrict__ k,
@@ -105,7 +108,7 @@ __global__ void decode_partials_unrolled_kernel(
     const __nv_bfloat16* kx = k + (size_t)bh * Skv * d;
     const __nv_bfloat16* vx = v + (size_t)bh * Skv * d;
 
-    float m = -INFINITY, l = 0.f, acc[DPL];
+    float m = STUB ? 0.f : -INFINITY, l = 0.f, acc[DPL];
 #pragma unroll
     for (int r = 0; r < DPL; ++r)
       acc[r] = 0.f;
@@ -137,15 +140,20 @@ __global__ void decode_partials_unrolled_kernel(
       }
 
       // 3. One softmax update for the group.
-      float m_new = m;
+      float m_new = m, alpha = 1.f, p[U];
+      if constexpr (STUB) {
 #pragma unroll
-      for (int u = 0; u < U; ++u)
-        m_new = fmaxf(m_new, s[u]);
-      const float alpha = expf(m - m_new);
-      float p[U];
+        for (int u = 0; u < U; ++u)
+          p[u] = s[u];
+      } else {
 #pragma unroll
-      for (int u = 0; u < U; ++u)
-        p[u] = expf(s[u] - m_new);
+        for (int u = 0; u < U; ++u)
+          m_new = fmaxf(m_new, s[u]);
+        alpha = expf(m - m_new);
+#pragma unroll
+        for (int u = 0; u < U; ++u)
+          p[u] = expf(s[u] - m_new);
+      }
 
       l *= alpha;
 #pragma unroll
@@ -174,9 +182,12 @@ __global__ void decode_partials_unrolled_kernel(
         part += qreg[r] * __bfloat162float(kj[lane + r * 32]);
       float s = warp_reduce_sum(part) * inv_sqrt_d;
 
-      float m_new = fmaxf(m, s);
-      float alpha = expf(m - m_new);
-      float p     = expf(s - m_new);
+      float m_new = m, alpha = 1.f, p = s;
+      if constexpr (!STUB) {
+        m_new = fmaxf(m, s);
+        alpha = expf(m - m_new);
+        p     = expf(s - m_new);
+      }
       l = l * alpha + p;
 
 #pragma unroll
@@ -233,20 +244,22 @@ inline int decode_num_splits(int bh, int Skv) {
   return n > cap ? cap : n;
 }
 
-// Keys per loop pass in the partials kernel. DECODE_UNROLL unset or 0 runs
-// decode_partials_kernel; 1, 2, 4 or 8 run decode_partials_unrolled_kernel with that
-// many keys per pass (1 is the one key loop with compile time loop bounds).
+// Keys per loop pass in the partials kernel. DECODE_UNROLL unset runs
+// decode_partials_unrolled_kernel with 8 keys per pass, the fastest at d = 128 on an
+// A100 (results/kv4_decode_unroll*.csv). 1, 2 and 4 select other counts. 0 runs the
+// original decode_partials_kernel, whose run time loop bound cost up to 3x.
 inline int decode_unroll() {
   const char* e = std::getenv("DECODE_UNROLL");
-  if (!e) return 0;
+  if (!e) return 8;
   const int u = std::atoi(e);
   TORCH_CHECK(u == 0 || u == 1 || u == 2 || u == 4 || u == 8, "DECODE_UNROLL must be 0, 1, 2, 4 or 8");
   return u;
 }
 
+// stub = true launches build B: the same kernel and settings with the softmax removed.
 inline void launch_decode_attention(
     const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, at::Tensor& out,
-    int B, int H, int Skv, int d) {
+    int B, int H, int Skv, int d, bool stub = false) {
   const int bh = B * H;
   const int num_splits = decode_num_splits(bh, Skv);
 
@@ -269,10 +282,14 @@ inline void launch_decode_attention(
 #define FA_LAUNCH_UNROLLED(U)                                                                          \
   do {                                                                                                 \
     TORCH_CHECK(d == 64 || d == 128, "DECODE_UNROLL needs d of 64 or 128");                            \
-    if (d == 64)                                                                                       \
-      decode_partials_unrolled_kernel<U, 2><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
+    if (d == 64 && stub)                                                                               \
+      decode_partials_unrolled_kernel<U, 2, true><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
+    else if (d == 64)                                                                                  \
+      decode_partials_unrolled_kernel<U, 2, false><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
+    else if (stub)                                                                                     \
+      decode_partials_unrolled_kernel<U, 4, true><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
     else                                                                                               \
-      decode_partials_unrolled_kernel<U, 4><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
+      decode_partials_unrolled_kernel<U, 4, false><<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits); \
   } while (0)
 
   switch (decode_unroll()) {
@@ -280,7 +297,9 @@ inline void launch_decode_attention(
     case 2:  FA_LAUNCH_UNROLLED(2); break;
     case 4:  FA_LAUNCH_UNROLLED(4); break;
     case 8:  FA_LAUNCH_UNROLLED(8); break;
-    default: decode_partials_kernel<<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits);
+    default:
+      TORCH_CHECK(!stub, "build B has no DECODE_UNROLL=0 variant");
+      decode_partials_kernel<<<gridA, blockA>>>(qp, kp, vp, mp, lp, ap, H, Skv, d, num_splits);
   }
 #undef FA_LAUNCH_UNROLLED
 

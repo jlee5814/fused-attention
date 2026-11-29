@@ -153,12 +153,14 @@ def test_error_against_the_unquantised_reference_is_reported_not_gated():
 # ---- build B: the BF16 stub. Its output is not attention, but it is defined ----
 
 @needs_cuda
+@pytest.mark.parametrize("unroll", ["1", "2", "4", "8"])
 @pytest.mark.parametrize("Skv", [33, 2049])
 @pytest.mark.parametrize("d", [64, 128])
-def test_bf16_stub_still_reads_every_key_and_value(Skv, d):
+def test_bf16_stub_still_reads_every_key_and_value(monkeypatch, unroll, Skv, d):
     # Build B returns sum_j(s_j v_j) / sum_j(s_j) with s_j = q.k_j / sqrt(d). A build
     # whose K or V loads were optimised away could not match it. q and k are positive
     # so the denominator is far from zero.
+    monkeypatch.setenv("DECODE_UNROLL", unroll)
     torch.manual_seed(0)
     q = torch.rand(2, 3, 1, d, device="cuda").add(0.5).to(torch.bfloat16)
     k = torch.rand(2, 3, Skv, d, device="cuda").add(0.5).to(torch.bfloat16)
