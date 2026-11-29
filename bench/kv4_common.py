@@ -39,8 +39,11 @@ def stored_bytes(Skv, d, batch, heads, fmt):
     return 2 * per_vector * Skv * batch * heads
 
 
-def time_min(fn, q, k, v, warmup=10, iters=50):
-    """Seconds, minimum over `iters`, timed with CUDA events as bench/benchmark.py does."""
+def time_min(fn, q, k, v, warmup=300, iters=50):
+    """Seconds, minimum over `iters`, timed with CUDA events as bench/benchmark.py does.
+
+    The A100 needs a few hundred calls to reach full clocks: with 10 warm-up calls the
+    4096 key shape read 465.8 us, with 300 or more it reads 397 us."""
     for _ in range(warmup):
         fn(q, k, v)
     torch.cuda.synchronize()

@@ -23,7 +23,7 @@ def main():
     p.add_argument("--batch", type=int, default=BATCH)
     p.add_argument("--heads", type=int, default=HEADS)
     p.add_argument("--iters", type=int, default=50)
-    p.add_argument("--warmup", type=int, default=10)
+    p.add_argument("--warmup", type=int, default=300)
     args = p.parse_args()
 
     assert torch.cuda.is_available(), "no CUDA device"

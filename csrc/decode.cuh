@@ -100,7 +100,9 @@ inline int decode_num_splits(int bh, int Skv) {
     int v = std::atoi(e);
     if (v > 0) return v;
   }
-  int n = 16;
+  // 128, not 16: on an A100 the 4096 key shape runs 399 us at 16 splits and 325 us at 128
+  // (results/kv4_splits.csv). The cap below still limits short caches.
+  int n = 128;
   int cap = Skv / 32; if (cap < 1) cap = 1;
   return n > cap ? cap : n;
 }
