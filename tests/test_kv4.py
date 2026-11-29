@@ -175,3 +175,33 @@ def test_bf16_stub_still_reads_every_key_and_value(monkeypatch, unroll, Skv, d):
     ref = (s @ v.float()) / s.sum(-1, keepdim=True)
     assert torch.allclose(out.float(), ref, rtol=2e-2, atol=2e-3)
 
+
+@needs_cuda
+@pytest.mark.parametrize("unroll", ["1", "8"])
+@pytest.mark.parametrize("Skv", [33, 2049])
+@pytest.mark.parametrize("d", [64, 128])
+def test_kv4_stub_still_reads_every_key_and_value(monkeypatch, unroll, Skv, d):
+    # Build D, like build B, returns sum_j(s_j v_j) / sum_j(s_j), here over the
+    # unpacked records. Dropped K or V loads, or a wrong scale, would not match.
+    monkeypatch.setenv("DECODE_UNROLL", unroll)
+    torch.manual_seed(0)
+    q = torch.rand(2, 3, 1, d, device="cuda").add(0.5).to(torch.bfloat16)
+    k_rec = kv4.pack(torch.rand(2, 3, Skv, d, device="cuda").add(0.5))
+    v_rec = kv4.pack(torch.randn(2, 3, Skv, d, device="cuda"))
+    out = _run(q, k_rec, v_rec, stub=True)
+    s = (q.float() @ kv4.unpack(k_rec, d).transpose(-1, -2)) / d ** 0.5
+    ref = (s @ kv4.unpack(v_rec, d)) / s.sum(-1, keepdim=True)
+    assert torch.allclose(out.float(), ref, rtol=2e-2, atol=2e-3)
+
+
+@needs_cuda
+@pytest.mark.parametrize("unroll", ["1", "2", "4", "8"])
+@pytest.mark.parametrize("d", [64, 128])
+def test_kv4_every_unroll_matches_packed_reference(monkeypatch, unroll, d):
+    monkeypatch.setenv("DECODE_UNROLL", unroll)
+    q, k, v = _inputs(2049, d, seed=4, B=2, H=3)
+    k_rec, v_rec = kv4.pack(k), kv4.pack(v)
+    out = _run(q, k_rec, v_rec)
+    ref = attention_reference_kv4(q, k_rec, v_rec)
+    torch.testing.assert_close(out.float(), ref.float(), atol=1e-2, rtol=0)
+
