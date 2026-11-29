@@ -1,7 +1,9 @@
 import pytest
 import torch
 
-from fused_attention import attention_reference, attention_reference_kv4, fused_attention_kv4
+from fused_attention import (
+    attention_reference, attention_reference_kv4, fused_attention_decode_stub, fused_attention_kv4,
+)
 from fused_attention import kv4
 from bench.shapes import DECODE_SHAPES, BATCH, HEADS
 
@@ -146,3 +148,28 @@ def test_error_against_the_unquantised_reference_is_reported_not_gated():
     rel = ((out - exact).norm() / exact.norm()).item()
     print(f"\nkv4 vs BF16 attention output, relative L2 error on random data: {rel:.3f}")
     assert rel < 0.5
+
+
+# ---- build B: the BF16 stub. Its output is not attention, but it is defined ----
+
+@needs_cuda
+@pytest.mark.parametrize("Skv", [33, 2049])
+@pytest.mark.parametrize("d", [64, 128])
+def test_bf16_stub_still_reads_every_key_and_value(Skv, d):
+    # Build B returns sum_j(s_j v_j) / sum_j(s_j) with s_j = q.k_j / sqrt(d). A build
+    # whose K or V loads were optimised away could not match it. q and k are positive
+    # so the denominator is far from zero.
+    torch.manual_seed(0)
+    q = torch.rand(2, 3, 1, d, device="cuda").add(0.5).to(torch.bfloat16)
+    k = torch.rand(2, 3, Skv, d, device="cuda").add(0.5).to(torch.bfloat16)
+    v = torch.randn(2, 3, Skv, d, device="cuda", dtype=torch.bfloat16)
+    try:
+        out = fused_attention_decode_stub(q, k, v)
+    except RuntimeError as e:
+        if "not implemented" in str(e) or "not built" in str(e):
+            pytest.skip(str(e).splitlines()[0])
+        raise
+    s = (q.float() @ k.float().transpose(-1, -2)) / d ** 0.5          # (B, H, 1, Skv)
+    ref = (s @ v.float()) / s.sum(-1, keepdim=True)
+    assert torch.allclose(out.float(), ref, rtol=2e-2, atol=2e-3)
+
