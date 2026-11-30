@@ -99,10 +99,12 @@ def test_key_counts_that_do_not_divide_the_splits(Skv, d):
 
 
 @needs_cuda
+@pytest.mark.parametrize("unpack", ["0", "1"])
 @pytest.mark.parametrize("d", [64, 128])
-def test_each_element_position_is_read_from_the_right_place(d):
+def test_each_element_position_is_read_from_the_right_place(monkeypatch, unpack, d):
     """One hot values at every element position: a lane mapping or nibble order
     slip moves the 1 to another position, which random data would hide."""
+    monkeypatch.setenv("DECODE_KV4_UNPACK", unpack)
     B, H, Skv = 1, 1, d
     q = torch.zeros(B, H, 1, d, device="cuda", dtype=torch.bfloat16)   # equal weights
     k = torch.zeros(B, H, Skv, d, device="cuda")
@@ -125,7 +127,9 @@ def test_each_element_position_is_read_from_the_right_place(d):
 
 
 @needs_cuda
-def test_edge_blocks_on_the_kernel():
+@pytest.mark.parametrize("unpack", ["0", "1"])
+def test_edge_blocks_on_the_kernel(monkeypatch, unpack):
+    monkeypatch.setenv("DECODE_KV4_UNPACK", unpack)
     d, Skv = 128, 64
     q, k, v = _inputs(Skv, d, seed=2, B=1, H=2)
     k[:, :, 3] = 0.0                 # an all zero key
@@ -177,13 +181,15 @@ def test_bf16_stub_still_reads_every_key_and_value(monkeypatch, unroll, Skv, d):
 
 
 @needs_cuda
+@pytest.mark.parametrize("unpack", ["0", "1"])
 @pytest.mark.parametrize("unroll", ["1", "8"])
 @pytest.mark.parametrize("Skv", [33, 2049])
 @pytest.mark.parametrize("d", [64, 128])
-def test_kv4_stub_still_reads_every_key_and_value(monkeypatch, unroll, Skv, d):
+def test_kv4_stub_still_reads_every_key_and_value(monkeypatch, unpack, unroll, Skv, d):
     # Build D, like build B, returns sum_j(s_j v_j) / sum_j(s_j), here over the
     # unpacked records. Dropped K or V loads, or a wrong scale, would not match.
     monkeypatch.setenv("DECODE_UNROLL", unroll)
+    monkeypatch.setenv("DECODE_KV4_UNPACK", unpack)
     torch.manual_seed(0)
     q = torch.rand(2, 3, 1, d, device="cuda").add(0.5).to(torch.bfloat16)
     k_rec = kv4.pack(torch.rand(2, 3, Skv, d, device="cuda").add(0.5))
@@ -195,10 +201,12 @@ def test_kv4_stub_still_reads_every_key_and_value(monkeypatch, unroll, Skv, d):
 
 
 @needs_cuda
+@pytest.mark.parametrize("unpack", ["0", "1"])
 @pytest.mark.parametrize("unroll", ["1", "2", "4", "8"])
 @pytest.mark.parametrize("d", [64, 128])
-def test_kv4_every_unroll_matches_packed_reference(monkeypatch, unroll, d):
+def test_kv4_every_unroll_matches_packed_reference(monkeypatch, unpack, unroll, d):
     monkeypatch.setenv("DECODE_UNROLL", unroll)
+    monkeypatch.setenv("DECODE_KV4_UNPACK", unpack)
     q, k, v = _inputs(2049, d, seed=4, B=2, H=3)
     k_rec, v_rec = kv4.pack(k), kv4.pack(v)
     out = _run(q, k_rec, v_rec)

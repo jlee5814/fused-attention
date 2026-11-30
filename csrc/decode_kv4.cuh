@@ -34,9 +34,29 @@ __device__ __forceinline__ float e2m1_times_2(uint32_t code) {
   return (code & 8) ? -mag : mag;
 }
 
+// The same value with no table and no int to float conversion: element e of a lane's
+// packed codes w is placed straight into a float's bits, its sign at bit 31 and its
+// three magnitude bits at bits 22..24 (two exponent bits and the top mantissa bit).
+// That float is e2m1 * 2^-126 (a subnormal when the exponent bits are 0), so one
+// multiply by 2^127 gives twice the magnitude, exactly. The idea is the BF16 placement
+// in sgl-project/sglang#53503, moved to FP32. Selected with DECODE_KV4_UNPACK=1.
+__device__ __forceinline__ float e2m1_times_2_bits(uint32_t w, int e) {
+  const uint32_t bits = ((w << (28 - 4 * e)) & 0x80000000u) | ((w << (22 - 4 * e)) & 0x01C00000u);
+  return __uint_as_float(bits) * 0x1p127f;
+}
+
+// DECODE_KV4_UNPACK: 0 (default) decodes through 0xC8643210, 1 places bits.
+inline bool decode_kv4_unpack_bits() {
+  const char* e = std::getenv("DECODE_KV4_UNPACK");
+  if (!e) return false;
+  const int v = std::atoi(e);
+  TORCH_CHECK(v == 0 || v == 1, "DECODE_KV4_UNPACK must be 0 or 1");
+  return v == 1;
+}
+
 // Read and attend over N consecutive keys starting at key j. Every load comes first,
 // then N scores, then one softmax update, as in decode_partials_unrolled_kernel.
-template <int N, int D, bool STUB>
+template <int N, int D, bool STUB, bool BITS>
 __device__ __forceinline__ void kv4_keys(
     const uint8_t* __restrict__ kx, const uint8_t* __restrict__ vx, int j, int lane,
     const float* stab, const float (&qreg)[D / 32], float inv_sqrt_d,
@@ -71,7 +91,7 @@ __device__ __forceinline__ void kv4_keys(
     float part = 0.f;
 #pragma unroll
     for (int e = 0; e < NIB; ++e)
-      part += qreg[e] * e2m1_times_2((kc[u] >> (4 * e)) & 0xF);
+      part += qreg[e] * (BITS ? e2m1_times_2_bits(kc[u], e) : e2m1_times_2((kc[u] >> (4 * e)) & 0xF));
     s[u] = warp_reduce_sum(part * stab[ks[u]]) * inv_sqrt_d;
   }
 
@@ -106,7 +126,7 @@ __device__ __forceinline__ void kv4_keys(
     float t = acc[e] * alpha;
 #pragma unroll
     for (int u = 0; u < N; ++u)
-      t += w[u] * e2m1_times_2((vc[u] >> (4 * e)) & 0xF);
+      t += w[u] * (BITS ? e2m1_times_2_bits(vc[u], e) : e2m1_times_2((vc[u] >> (4 * e)) & 0xF));
     acc[e] = t;
   }
   m = m_new;
@@ -115,7 +135,7 @@ __device__ __forceinline__ void kv4_keys(
 // One warp per (batch head, split), like decode_partials_kernel. Lane i owns elements
 // [NIB * i, NIB * i + NIB), so it writes its partial sums there; decode_combine_kernel
 // indexes acc by element and is reused unchanged. Build D keeps m at 0, as build B does.
-template <int U, int D, bool STUB>
+template <int U, int D, bool STUB, bool BITS>
 __global__ void decode_partials_kv4_kernel(
     const __nv_bfloat16* __restrict__ q,
     const uint8_t* __restrict__ k,
@@ -156,9 +176,9 @@ __global__ void decode_partials_kv4_kernel(
 
   int j = lo;
   for (; j + U <= hi; j += U)
-    kv4_keys<U, D, STUB>(kx, vx, j, lane, stab, qreg, inv_sqrt_d, m, l, acc);
+    kv4_keys<U, D, STUB, BITS>(kx, vx, j, lane, stab, qreg, inv_sqrt_d, m, l, acc);
   for (; j < hi; ++j)
-    kv4_keys<1, D, STUB>(kx, vx, j, lane, stab, qreg, inv_sqrt_d, m, l, acc);
+    kv4_keys<1, D, STUB, BITS>(kx, vx, j, lane, stab, qreg, inv_sqrt_d, m, l, acc);
 
   const int slot = bh * num_splits + split;
   if (lane == 0) { m_out[slot] = m; l_out[slot] = l; }
@@ -178,6 +198,7 @@ inline void launch_decode_attention_kv4(
   const int num_splits = decode_num_splits(bh, Skv);
   int unroll = decode_unroll();
   if (unroll == 0) unroll = 1;
+  const bool bits = decode_kv4_unpack_bits();
 
   auto fopts = q.options().dtype(at::kFloat);
   auto m_scratch   = at::empty({B, H, num_splits},    fopts);
@@ -195,12 +216,16 @@ inline void launch_decode_attention_kv4(
 
   dim3 gridA(bh, num_splits);
   dim3 blockA(32);
-#define FA_KV4(U, D, S) \
-  decode_partials_kv4_kernel<U, D, S><<<gridA, blockA>>>(qp, kp, vp, tp, mp, lp, ap, Skv, num_splits)
+#define FA_KV4(U, D, S, B) \
+  decode_partials_kv4_kernel<U, D, S, B><<<gridA, blockA>>>(qp, kp, vp, tp, mp, lp, ap, Skv, num_splits)
+#define FA_KV4_D(U, D)                                                     \
+  do {                                                                     \
+    if (stub) { if (bits) FA_KV4(U, D, true, true);  else FA_KV4(U, D, true, false);  } \
+    else      { if (bits) FA_KV4(U, D, false, true); else FA_KV4(U, D, false, false); } \
+  } while (0)
 #define FA_KV4_U(U)                                    \
   do {                                                 \
-    if (d == 128) { if (stub) FA_KV4(U, 128, true); else FA_KV4(U, 128, false); } \
-    else          { if (stub) FA_KV4(U, 64, true);  else FA_KV4(U, 64, false);  } \
+    if (d == 128) FA_KV4_D(U, 128); else FA_KV4_D(U, 64); \
   } while (0)
   switch (unroll) {
     case 2:  FA_KV4_U(2); break;
@@ -209,6 +234,7 @@ inline void launch_decode_attention_kv4(
     default: FA_KV4_U(1);
   }
 #undef FA_KV4_U
+#undef FA_KV4_D
 #undef FA_KV4
 
   dim3 gridB(bh);
