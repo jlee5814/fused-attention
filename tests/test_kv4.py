@@ -99,7 +99,7 @@ def test_key_counts_that_do_not_divide_the_splits(Skv, d):
 
 
 @needs_cuda
-@pytest.mark.parametrize("unpack", ["0", "1"])
+@pytest.mark.parametrize("unpack", ["0", "1", "2"])
 @pytest.mark.parametrize("d", [64, 128])
 def test_each_element_position_is_read_from_the_right_place(monkeypatch, unpack, d):
     """One hot values at every element position: a lane mapping or nibble order
@@ -127,7 +127,7 @@ def test_each_element_position_is_read_from_the_right_place(monkeypatch, unpack,
 
 
 @needs_cuda
-@pytest.mark.parametrize("unpack", ["0", "1"])
+@pytest.mark.parametrize("unpack", ["0", "1", "2"])
 def test_edge_blocks_on_the_kernel(monkeypatch, unpack):
     monkeypatch.setenv("DECODE_KV4_UNPACK", unpack)
     d, Skv = 128, 64
@@ -181,7 +181,7 @@ def test_bf16_stub_still_reads_every_key_and_value(monkeypatch, unroll, Skv, d):
 
 
 @needs_cuda
-@pytest.mark.parametrize("unpack", ["0", "1"])
+@pytest.mark.parametrize("unpack", ["0", "1", "2"])
 @pytest.mark.parametrize("unroll", ["1", "8"])
 @pytest.mark.parametrize("Skv", [33, 2049])
 @pytest.mark.parametrize("d", [64, 128])
@@ -201,7 +201,7 @@ def test_kv4_stub_still_reads_every_key_and_value(monkeypatch, unpack, unroll, S
 
 
 @needs_cuda
-@pytest.mark.parametrize("unpack", ["0", "1"])
+@pytest.mark.parametrize("unpack", ["0", "1", "2"])
 @pytest.mark.parametrize("unroll", ["1", "2", "4", "8"])
 @pytest.mark.parametrize("d", [64, 128])
 def test_kv4_every_unroll_matches_packed_reference(monkeypatch, unpack, unroll, d):
