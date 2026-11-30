@@ -39,16 +39,18 @@ __device__ __forceinline__ float e2m1_times_2(uint32_t code) {
 // three magnitude bits at bits 22..24 (two exponent bits and the top mantissa bit).
 // That float is e2m1 * 2^-126 (a subnormal when the exponent bits are 0), so one
 // multiply by 2^127 gives twice the magnitude, exactly. The idea is the BF16 placement
-// in sgl-project/sglang#53503, moved to FP32. Selected with DECODE_KV4_UNPACK=1.
+// in sgl-project/sglang#53503, moved to FP32. The default; DECODE_KV4_UNPACK=0 selects
+// e2m1_times_2 instead. On an A100 at 65,536 keys it cut build C from 2096 to 1757 us
+// (results/kv4_unpack*_unroll8.csv).
 __device__ __forceinline__ float e2m1_times_2_bits(uint32_t w, int e) {
   const uint32_t bits = ((w << (28 - 4 * e)) & 0x80000000u) | ((w << (22 - 4 * e)) & 0x01C00000u);
   return __uint_as_float(bits) * 0x1p127f;
 }
 
-// DECODE_KV4_UNPACK: 0 (default) decodes through 0xC8643210, 1 places bits.
+// DECODE_KV4_UNPACK: 1 (default) places bits, 0 decodes through 0xC8643210.
 inline bool decode_kv4_unpack_bits() {
   const char* e = std::getenv("DECODE_KV4_UNPACK");
-  if (!e) return false;
+  if (!e) return true;
   const int v = std::atoi(e);
   TORCH_CHECK(v == 0 || v == 1, "DECODE_KV4_UNPACK must be 0 or 1");
   return v == 1;
