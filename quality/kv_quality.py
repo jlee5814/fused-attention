@@ -15,6 +15,19 @@ perplexity on WikiText-2 (test split) is measured. Formats:
     kv4h      kv4 on both, with keys rotated by a normalized Hadamard matrix before rounding and
               rotated back after. Rotating the query by the same matrix instead gives the same
               scores, so a kernel would rotate keys once when writing and the query once per step.
+    kv4h-k    rotated kv4 keys, values left as they are
+    rot-id    keys rotated and rotated back with no rounding: must equal bf16
+    sg-nvfp4  SGLang NVFP4KVQuantizeUtil (global scale 1.0) on K and V; -k, -v one side only.
+              Needs SM100 or SM120: FlashInfer refuses fp4_quantize on SM90.
+    k8-sgv4   fp8 keys, sg-nvfp4 values
+    nvfp4-port, nvfp4-port-k, nvfp4-port-v, k8-nvfp4-port: the same four with the
+              quantize kernel ported to PyTorch and SGLang's own dequantize (see sg_formats)
+    sg-mx     SGLang FP4MXBlock16KVQuantizeUtil on K and V; -k, -v one side only
+    k8-sgmxv4 fp8 keys, sg-mx values
+
+--decode-faithful: every query reads its own key and value unrounded and only
+earlier positions rounded, as in decode, where the current token's K and V come
+from the projection and only the past comes from the cache.
 
 Keys are rounded after RoPE (and Qwen3's key norm), which is what a cache stores.
 Within one window every query also reads its own rounded key, so this slightly
@@ -22,12 +35,15 @@ overstates the error of decode, where only past keys come from the cache.
 
 A second pass measures each layer's attention output error on real K and V (relative
 L2 against the unrounded output), the metric the random data figure in the write-up
-used, and the keys' largest magnitude against their RMS per layer.
+used, and the keys' and values' largest magnitude against their RMS per layer, over
+the whole layer and inside each block of 16 (the unit a block scale covers).
 """
 
 import argparse
+import hashlib
 import json
 import math
+import pathlib
 import time
 
 import torch
@@ -36,8 +52,12 @@ from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
 from fused_attention import kv4
 
-FORMATS = ("bf16", "fp8", "kv4", "kv4-k", "kv4-v", "k8v4", "kv4h")
-STATE = {"fmt": "bf16", "probe": None}
+ORIGINAL = ("bf16", "fp8", "kv4", "kv4-k", "kv4-v", "k8v4", "kv4h")
+SG = ("sg-nvfp4", "sg-nvfp4-k", "sg-nvfp4-v", "k8-sgv4", "sg-mx", "sg-mx-k", "sg-mx-v", "k8-sgmxv4",
+      "nvfp4-port", "nvfp4-port-k", "nvfp4-port-v", "k8-nvfp4-port")
+ALL_FORMATS = ORIGINAL + ("kv4h-k", "rot-id") + SG
+FORMATS = ORIGINAL
+STATE = {"fmt": "bf16", "probe": None, "faithful": False}
 
 
 def _fp8_round(x):
@@ -73,20 +93,83 @@ def _kv4h_round(x):
     return (_kv4_round((x.float() @ h)).float() @ h).to(x.dtype)
 
 
+def _rot_id(x):
+    h = _hadamard(x.shape[-1], x.device)
+    return ((x.float() @ h) @ h).to(x.dtype)
+
+
+def _sg(name):
+    from quality import sg_formats
+    return getattr(sg_formats, name)
+
+
+def _none(x):
+    return x
+
+
+# format -> (key rounding, value rounding), each a function name resolved at call time
+_SPEC = {
+    "bf16": ("none", "none"),
+    "fp8": ("fp8", "fp8"),
+    "kv4": ("kv4", "kv4"),
+    "kv4-k": ("kv4", "none"),
+    "kv4-v": ("none", "kv4"),
+    "k8v4": ("fp8", "kv4"),
+    "kv4h": ("kv4h", "kv4"),
+    "kv4h-k": ("kv4h", "none"),
+    "rot-id": ("rot", "none"),
+    "sg-nvfp4": ("sgnv", "sgnv"),
+    "sg-nvfp4-k": ("sgnv", "none"),
+    "sg-nvfp4-v": ("none", "sgnv"),
+    "k8-sgv4": ("fp8", "sgnv"),
+    "sg-mx": ("sgmx", "sgmx"),
+    "sg-mx-k": ("sgmx", "none"),
+    "sg-mx-v": ("none", "sgmx"),
+    "k8-sgmxv4": ("fp8", "sgmx"),
+    "nvfp4-port": ("nvport", "nvport"),
+    "nvfp4-port-k": ("nvport", "none"),
+    "nvfp4-port-v": ("none", "nvport"),
+    "k8-nvfp4-port": ("fp8", "nvport"),
+}
+_ROUNDERS = {
+    "none": lambda: _none, "fp8": lambda: _fp8_round, "kv4": lambda: _kv4_round,
+    "kv4h": lambda: _kv4h_round, "rot": lambda: _rot_id,
+    "sgnv": lambda: _sg("sg_nvfp4_round"), "sgmx": lambda: _sg("sg_mx_round"),
+    "nvport": lambda: _sg("nvfp4_port_round"),
+}
+# bytes per token and head for one side at d = 128
+SIDE_BYTES = {"none": 256, "rot": 256, "fp8": 128, "kv4": 72, "kv4h": 72, "sgnv": 72, "sgmx": 72, "nvport": 72}
+SIDE_BITS = {"none": 16, "rot": 16, "fp8": 8, "kv4": 4.5, "kv4h": 4.5, "sgnv": 4.5, "sgmx": 4.5, "nvport": 4.5}
+
+
 def round_kv(key, value, fmt):
-    if fmt == "fp8":
-        return _fp8_round(key), _fp8_round(value)
-    if fmt == "kv4":
-        return _kv4_round(key), _kv4_round(value)
-    if fmt == "kv4-k":
-        return _kv4_round(key), value
-    if fmt == "kv4-v":
-        return key, _kv4_round(value)
-    if fmt == "k8v4":
-        return _fp8_round(key), _kv4_round(value)
-    if fmt == "kv4h":
-        return _kv4h_round(key), _kv4_round(value)
-    return key, value
+    kr, vr = _SPEC[fmt]
+    return _ROUNDERS[kr]()(key), _ROUNDERS[vr]()(value)
+
+
+def decode_faithful_attention(module, query, key, value, k_hat, v_hat, scaling, correct_diag=True):
+    """Causal attention in FP32 where query i reads rounded K and V at j < i and its own
+    unrounded K and V at j = i. With correct_diag=False it reads rounded K and V everywhere,
+    which is what the default path computes. Returns [B, S, H, d] like sdpa_attention_forward."""
+    n_rep = query.shape[1] // key.shape[1]
+    rep = lambda t: t.float().repeat_interleave(n_rep, dim=1)
+    q, k, v, kh, vh = query.float(), rep(key), rep(value), rep(k_hat), rep(v_hat)
+    s = query.shape[2]
+    scores = torch.matmul(q, kh.transpose(-2, -1)) * scaling
+    idx = torch.arange(s, device=query.device)
+    if correct_diag:
+        scores[..., idx, idx] = (q * k).sum(-1) * scaling
+    causal = torch.ones(s, s, dtype=torch.bool, device=query.device).triu(1)
+    p = torch.softmax(scores.masked_fill(causal, float("-inf")), dim=-1)
+    out = torch.matmul(p, vh)
+    if correct_diag:
+        out = out + p[..., idx, idx].unsqueeze(-1) * (v - vh)
+    return out.to(query.dtype).transpose(1, 2).contiguous()
+
+
+def _block_crest(x):
+    b = x.float().unflatten(-1, (x.shape[-1] // 16, 16))
+    return (b.abs().amax(-1) / b.pow(2).mean(-1).sqrt().clamp(min=1e-12)).mean().item()
 
 
 def rounded_attention(module, query, key, value, attention_mask, **kwargs):
@@ -94,14 +177,22 @@ def rounded_attention(module, query, key, value, attention_mask, **kwargs):
     if probe is not None:
         ref, _ = sdpa_attention_forward(module, query, key, value, attention_mask, **kwargs)
         kf = key.float()
-        layer = probe.setdefault(module.layer_idx, {"amax_over_rms": [], **{f: [] for f in FORMATS[1:]}})
+        vf = value.float()
+        stats = ("amax_over_rms", "v_amax_over_rms", "k_block_crest", "v_block_crest")
+        layer = probe.setdefault(module.layer_idx, {**{x: [] for x in stats}, **{f: [] for f in FORMATS[1:]}})
         layer["amax_over_rms"].append((kf.abs().amax() / kf.pow(2).mean().sqrt()).item())
+        layer["v_amax_over_rms"].append((vf.abs().amax() / vf.pow(2).mean().sqrt()).item())
+        layer["k_block_crest"].append(_block_crest(key))
+        layer["v_block_crest"].append(_block_crest(value))
         for fmt in FORMATS[1:]:
             k, v = round_kv(key, value, fmt)
             out, _ = sdpa_attention_forward(module, query, k, v, attention_mask, **kwargs)
             layer[fmt].append(((out.float() - ref.float()).norm() / ref.float().norm()).item())
         return ref, None
     k, v = round_kv(key, value, STATE["fmt"])
+    if STATE["faithful"]:
+        scaling = kwargs.get("scaling") or module.scaling
+        return decode_faithful_attention(module, query, key, value, k, v, scaling), None
     return sdpa_attention_forward(module, query, k, v, attention_mask, **kwargs)
 
 
@@ -135,7 +226,15 @@ def main():
     p.add_argument("--probe-windows", type=int, default=4)
     p.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     p.add_argument("--out", default="results/quality_qwen3_0.6b.json")
+    p.add_argument("--formats", default=",".join(ORIGINAL),
+                   help=f"comma list from {','.join(ALL_FORMATS)}; bf16 first")
+    p.add_argument("--decode-faithful", action="store_true")
+    p.add_argument("--no-probe", action="store_true")
     args = p.parse_args()
+    global FORMATS
+    FORMATS = tuple(args.formats.split(","))
+    assert FORMATS[0] == "bf16" and all(f in _SPEC for f in FORMATS), FORMATS
+    STATE["faithful"] = args.decode_faithful
 
     tok = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(
@@ -144,16 +243,44 @@ def main():
     print(f"{args.model} on {args.device}: {len(windows)} windows of {args.length} tokens "
           f"(of {total} in WikiText-2 test)")
 
-    result = {"model": args.model, "length": args.length, "windows": len(windows), "ppl": {}}
+    import transformers
+    here = pathlib.Path(__file__).parent
+    sha = lambda f: hashlib.sha256((here / f).read_bytes()).hexdigest()
+    result = {"model": args.model, "length": args.length, "windows": len(windows),
+              "decode_faithful": args.decode_faithful,
+              "env": {"torch": torch.__version__, "cuda": torch.version.cuda,
+                      "transformers": transformers.__version__,
+                      "device": torch.cuda.get_device_name() if args.device.startswith("cuda") else args.device,
+                      "kv_quality_sha256": sha("kv_quality.py")},
+              "formats": {f: {"k": _SPEC[f][0], "v": _SPEC[f][1],
+                              "k_bits": SIDE_BITS[_SPEC[f][0]], "v_bits": SIDE_BITS[_SPEC[f][1]],
+                              "bytes_d128": SIDE_BYTES[_SPEC[f][0]] + SIDE_BYTES[_SPEC[f][1]]}
+                          for f in FORMATS},
+              "ppl": {}}
+    if any(f in SG for f in FORMATS):
+        from quality import sg_formats
+        result["env"]["sglang_sha"] = sg_formats.SGLANG_SHA
+        result["env"]["sglang_ref_sha256"] = sg_formats.REF_SHA256
+        result["env"]["sglang_platform"] = sg_formats.PLATFORM_SOURCE
+        try:
+            import flashinfer
+            result["env"]["flashinfer"] = flashinfer.__version__
+        except ImportError:
+            pass
     for fmt in FORMATS:
         STATE["fmt"] = fmt
         t = time.time()
         result["ppl"][fmt] = perplexity(model, windows, args.device)
         base = result["ppl"]["bf16"]
         print(f"  {fmt:6s} perplexity {result['ppl'][fmt]:8.3f}  ({result['ppl'][fmt] / base - 1:+.2%})"
-              f"  {time.time() - t:5.1f} s")
+              f"  {time.time() - t:5.1f} s", flush=True)
+        with open(args.out, "w") as f:
+            json.dump(result, f, indent=1)
 
-    STATE["fmt"], STATE["probe"] = "bf16", {}
+    if args.no_probe:
+        print(f"wrote {args.out}")
+        return
+    STATE["fmt"], STATE["probe"], STATE["faithful"] = "bf16", {}, False
     with torch.no_grad():
         for w in windows[:args.probe_windows]:
             model(w[None].to(args.device))
@@ -162,12 +289,18 @@ def main():
     layers = sorted(probe)
     result["attn_rel_err"] = {f: [mean(probe[i][f]) for i in layers] for f in FORMATS[1:]}
     result["key_amax_over_rms"] = [mean(probe[i]["amax_over_rms"]) for i in layers]
+    result["value_amax_over_rms"] = [mean(probe[i]["v_amax_over_rms"]) for i in layers]
+    result["key_block16_crest"] = [mean(probe[i]["k_block_crest"]) for i in layers]
+    result["value_block16_crest"] = [mean(probe[i]["v_block_crest"]) for i in layers]
     print("  attention output relative L2 error, mean over layers (worst layer):")
     for f in FORMATS[1:]:
         e = result["attn_rel_err"][f]
         print(f"    {f:6s} {mean(e):.3f}  (layer {e.index(max(e))}: {max(e):.3f})")
     r = result["key_amax_over_rms"]
     print(f"  key max |k| / RMS per layer: median {sorted(r)[len(r) // 2]:.1f}, "
+          f"max {max(r):.1f} (layer {r.index(max(r))})")
+    r = result["value_amax_over_rms"]
+    print(f"  value max |v| / RMS per layer: median {sorted(r)[len(r) // 2]:.1f}, "
           f"max {max(r):.1f} (layer {r.index(max(r))})")
     with open(args.out, "w") as f:
         json.dump(result, f, indent=1)
