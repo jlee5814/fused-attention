@@ -59,6 +59,22 @@ def test_rotation_without_rounding_is_identity():
     assert torch.equal(kq._rot_id(x), x) or _rel(kq._rot_id(x), x) < 1e-3
 
 
+def test_centering_keys_leaves_attention_unchanged():
+    """Subtracting one vector from every key in a head shifts each query's scores by a
+    constant, which softmax ignores; the centered arms rely on this."""
+    hq, hkv, s, d = 8, 2, 64, 128
+    q, k, v = (_kv(i, h=h, s=s).float() for i, h in ((1, hq), (2, hkv), (3, hkv)))
+    m = _module(hq, hkv, d)
+    ref, _ = kq.sdpa_attention_forward(m, q, k, v, None, scaling=m.scaling)
+    for calibrated in (False, True):
+        kq.CAL_MEAN[0] = _kv(4, h=hkv, s=1).float()
+        kq.STATE["layer"] = 0
+        kc = kq._centered(kq._none, calibrated)(k)
+        assert _rel(kc, k) > 0.05
+        out, _ = kq.sdpa_attention_forward(m, q, kc, v, None, scaling=m.scaling)
+        assert _rel(out, ref) < 1e-4
+
+
 @needs_cuda
 def test_sg_mx_round_trip():
     from quality import sg_formats

@@ -12,6 +12,8 @@ For each attention layer, on the first windows of WikiText-2 test:
                      adds the same logit to every key, so softmax ignores it, but it still
                      sets block scales. Rotation spreads it into every block.
     varying_rel_err  error on k minus its token mean, relative to that varying part
+    kv4c, kv4ch      the same errors with the window's mean key subtracted before rounding
+                     (and before rotating, for kv4ch); errors stay relative to ||k||
 """
 
 import argparse
@@ -52,12 +54,17 @@ def diag_attention(module, query, key, value, attention_mask, **kwargs):
     }
     mu = kf.mean(dim=2, keepdim=True)
     stats["mean_key_frac"] = (mu.pow(2).sum(-1).squeeze(-1) / kf.pow(2).sum(-1).mean(-1)).mean().item()
-    for name, fn in (("kv4", kq._kv4_round), ("kv4h", kq._kv4h_round)):
-        kh = fn(key)
-        stats[f"key_rel_err_{name}"] = ((kh.float() - kf).norm() / kf.norm()).item()
-        stats[f"logit_rel_err_{name}"] = _logit_err(query, key, kh)
-        var = kf - mu
-        stats[f"varying_rel_err_{name}"] = ((kh.float() - kf).norm() / var.norm()).item()
+    var = kf - mu
+    stats["block_crest_centered"] = kq._block_crest(var)
+    kc = var.to(key.dtype)
+    # centered arms round k - mu and are scored against k - mu: the dropped mean costs nothing
+    for name, fn, target in (("kv4", kq._kv4_round, key), ("kv4h", kq._kv4h_round, key),
+                             ("kv4c", kq._kv4_round, kc), ("kv4ch", kq._kv4h_round, kc)):
+        tf = target.float()
+        kh = fn(target)
+        stats[f"key_rel_err_{name}"] = ((kh.float() - tf).norm() / kf.norm()).item()
+        stats[f"logit_rel_err_{name}"] = _logit_err(query, key, kh.float() - tf + kf)
+        stats[f"varying_rel_err_{name}"] = ((kh.float() - tf).norm() / var.norm()).item()
     for k, v in stats.items():
         row.setdefault(k, []).append(v)
     return sdpa_attention_forward(module, query, key, value, attention_mask, **kwargs)

@@ -24,6 +24,14 @@ perplexity on WikiText-2 (test split) is measured. Formats:
               quantize kernel ported to PyTorch and SGLang's own dequantize (see sg_formats)
     sg-mx     SGLang FP4MXBlock16KVQuantizeUtil on K and V; -k, -v one side only
     k8-sgmxv4 fp8 keys, sg-mx values
+    kv4c      keys centered, then kv4; values kv4. Centering subtracts one fixed vector per
+              layer and KV head from every key and never adds it back: each query's scores
+              all shift by the same amount, which softmax ignores. The vector is the mean
+              key of the window itself (oracle).
+    kv4ch     keys centered, then rotated as in kv4h, then kv4; values kv4
+    cent-id   keys centered with no rounding: must equal bf16
+    kv4c-cal, kv4ch-cal, cent-id-cal: the same three with the mean taken once from a
+              calibration window (the first --length tokens of WikiText-2 train) and reused
 
 --decode-faithful: every query reads its own key and value unrounded and only
 earlier positions rounded, as in decode, where the current token's K and V come
@@ -55,9 +63,11 @@ from fused_attention import kv4
 ORIGINAL = ("bf16", "fp8", "kv4", "kv4-k", "kv4-v", "k8v4", "kv4h")
 SG = ("sg-nvfp4", "sg-nvfp4-k", "sg-nvfp4-v", "k8-sgv4", "sg-mx", "sg-mx-k", "sg-mx-v", "k8-sgmxv4",
       "nvfp4-port", "nvfp4-port-k", "nvfp4-port-v", "k8-nvfp4-port")
-ALL_FORMATS = ORIGINAL + ("kv4h-k", "rot-id") + SG
+CENTERED = ("cent-id", "kv4c", "kv4ch", "cent-id-cal", "kv4c-cal", "kv4ch-cal")
+ALL_FORMATS = ORIGINAL + ("kv4h-k", "rot-id") + SG + CENTERED
 FORMATS = ORIGINAL
-STATE = {"fmt": "bf16", "probe": None, "faithful": False}
+STATE = {"fmt": "bf16", "probe": None, "faithful": False, "layer": None, "calib": None}
+CAL_MEAN = {}  # layer index -> mean key over the calibration window, [1, Hkv, 1, d] FP32
 
 
 def _fp8_round(x):
@@ -98,6 +108,19 @@ def _rot_id(x):
     return ((x.float() @ h) @ h).to(x.dtype)
 
 
+def _key_mean(x, calibrated):
+    if calibrated:
+        return CAL_MEAN[STATE["layer"]].to(x.device)
+    return x.float().mean(dim=2, keepdim=True)
+
+
+def _centered(inner, calibrated):
+    """Subtract a fixed vector per KV head from every key, round the rest, and do not add it back."""
+    def f(x):
+        return inner((x.float() - _key_mean(x, calibrated)).to(x.dtype))
+    return f
+
+
 def _sg(name):
     from quality import sg_formats
     return getattr(sg_formats, name)
@@ -130,16 +153,28 @@ _SPEC = {
     "nvfp4-port-k": ("nvport", "none"),
     "nvfp4-port-v": ("none", "nvport"),
     "k8-nvfp4-port": ("fp8", "nvport"),
+    "cent-id": ("cid", "none"),
+    "kv4c": ("kv4c", "kv4"),
+    "kv4ch": ("kv4ch", "kv4"),
+    "cent-id-cal": ("cid-cal", "none"),
+    "kv4c-cal": ("kv4c-cal", "kv4"),
+    "kv4ch-cal": ("kv4ch-cal", "kv4"),
 }
 _ROUNDERS = {
     "none": lambda: _none, "fp8": lambda: _fp8_round, "kv4": lambda: _kv4_round,
     "kv4h": lambda: _kv4h_round, "rot": lambda: _rot_id,
     "sgnv": lambda: _sg("sg_nvfp4_round"), "sgmx": lambda: _sg("sg_mx_round"),
     "nvport": lambda: _sg("nvfp4_port_round"),
+    "cid": lambda: _centered(_none, False), "cid-cal": lambda: _centered(_none, True),
+    "kv4c": lambda: _centered(_kv4_round, False), "kv4c-cal": lambda: _centered(_kv4_round, True),
+    "kv4ch": lambda: _centered(_kv4h_round, False), "kv4ch-cal": lambda: _centered(_kv4h_round, True),
 }
 # bytes per token and head for one side at d = 128
-SIDE_BYTES = {"none": 256, "rot": 256, "fp8": 128, "kv4": 72, "kv4h": 72, "sgnv": 72, "sgmx": 72, "nvport": 72}
-SIDE_BITS = {"none": 16, "rot": 16, "fp8": 8, "kv4": 4.5, "kv4h": 4.5, "sgnv": 4.5, "sgmx": 4.5, "nvport": 4.5}
+# (the centered arms add one d vector per layer and KV head, shared by every token: not counted)
+SIDE_BYTES = {"none": 256, "rot": 256, "fp8": 128, "kv4": 72, "kv4h": 72, "sgnv": 72, "sgmx": 72, "nvport": 72,
+              "cid": 256, "cid-cal": 256, "kv4c": 72, "kv4c-cal": 72, "kv4ch": 72, "kv4ch-cal": 72}
+SIDE_BITS = {"none": 16, "rot": 16, "fp8": 8, "kv4": 4.5, "kv4h": 4.5, "sgnv": 4.5, "sgmx": 4.5, "nvport": 4.5,
+             "cid": 16, "cid-cal": 16, "kv4c": 4.5, "kv4c-cal": 4.5, "kv4ch": 4.5, "kv4ch-cal": 4.5}
 
 
 def round_kv(key, value, fmt):
@@ -173,6 +208,10 @@ def _block_crest(x):
 
 
 def rounded_attention(module, query, key, value, attention_mask, **kwargs):
+    STATE["layer"] = module.layer_idx
+    if STATE["calib"] is not None:
+        STATE["calib"].setdefault(module.layer_idx, []).append(key.float().mean(dim=2, keepdim=True))
+        return sdpa_attention_forward(module, query, key, value, attention_mask, **kwargs)
     probe = STATE["probe"]
     if probe is not None:
         ref, _ = sdpa_attention_forward(module, query, key, value, attention_mask, **kwargs)
@@ -205,6 +244,21 @@ def wikitext_windows(tok, length, count):
     ids = tok(text, return_tensors="pt").input_ids[0]
     n = min(count, ids.numel() // length)
     return [ids[i * length:(i + 1) * length] for i in range(n)], ids.numel()
+
+
+@torch.no_grad()
+def calibrate(model, tok, length, device):
+    """Mean key per layer and KV head over the first `length` tokens of WikiText-2 train,
+    which shares no text with the test windows."""
+    from datasets import load_dataset
+    text = "\n\n".join(load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="train")["text"][:2000])
+    ids = tok(text, return_tensors="pt").input_ids[0][:length]
+    assert ids.numel() == length
+    STATE["calib"] = {}
+    model(ids[None].to(device))
+    got, STATE["calib"] = STATE["calib"], None
+    CAL_MEAN.clear()
+    CAL_MEAN.update({i: torch.stack(v).mean(0) for i, v in got.items()})
 
 
 @torch.no_grad()
@@ -267,6 +321,9 @@ def main():
             result["env"]["flashinfer"] = flashinfer.__version__
         except ImportError:
             pass
+    if any(f.endswith("-cal") for f in FORMATS):
+        calibrate(model, tok, args.length, args.device)
+        result["calibration"] = {"source": "wikitext-2-raw-v1 train, first tokens", "tokens": args.length}
     for fmt in FORMATS:
         STATE["fmt"] = fmt
         t = time.time()
