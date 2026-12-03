@@ -302,6 +302,45 @@ def test_every_e4m3_byte_decodes_to_its_value_in_the_kernel(monkeypatch, unpack,
         pytest.fail(f"element {j} ({b}): kernel {out[j].item()}, want {want[j].item()}")
 
 
+def _score_probe(d, seed=0):
+    """Inputs for test_score_e_reads_key_element_e, on CPU. Head e has q one hot at
+    element e. Key 0 holds a distinct byte at each element; key 1 is 448 everywhere.
+    Value 0 is 6 everywhere, value 1 is zero. Returns q, k8, v4, the bytes of key 0 and
+    the build G output each head must give, 6 s0 / (s0 + s1), in float64."""
+    g = torch.Generator().manual_seed(seed)
+    pool = torch.tensor(list(range(0x01, 0x7F)) + list(range(0x81, 0xFE)), dtype=torch.uint8)
+    byte = pool[torch.randperm(pool.numel(), generator=g)[:d]]      # d distinct, nonzero, not -448
+    q = torch.zeros(1, d, 1, d, dtype=torch.bfloat16)
+    q[0, torch.arange(d), 0, torch.arange(d)] = 1.0
+    k8 = torch.empty(1, d, 2, d, dtype=torch.uint8)
+    k8[:, :, 0] = byte
+    k8[:, :, 1] = 0x7E
+    v = torch.zeros(1, d, 2, d)
+    v[:, :, 0] = 6.0
+    s0 = k8v4.unpack_fp8(byte).double() / d ** 0.5
+    s1 = 448.0 / d ** 0.5
+    want = (6.0 * s0 / (s0 + s1))[:, None].expand(d, d)
+    return q, k8, kv4.pack(v), byte, want
+
+
+@needs_kernel
+@pytest.mark.parametrize("unpack", UNPACKS)
+@pytest.mark.parametrize("d", [64, 128])
+def test_score_e_reads_key_element_e(monkeypatch, unpack, d):
+    """Extra test 3. One call, one head per query row: row e is one hot at element e, so
+    its score on key 0 is key[e] / sqrt(d). Every element of key 0 holds a distinct byte,
+    so a lane or byte position slip changes the score. Build G makes the output linear in
+    the score: 6 s0 / (s0 + s1), with key 1 fixed at 448 to keep the sum far from zero."""
+    monkeypatch.setenv("DECODE_K8_UNPACK", unpack)
+    q, k8, v4, byte, want = _score_probe(d)
+    out = fused_attention_k8v4(q.cuda(), k8.cuda(), v4.cuda(), stub=True).float()[0, :, 0].cpu()
+    bad = ~torch.isclose(out.double(), want, rtol=1e-2, atol=0)
+    if bad.any():
+        e = int(bad.nonzero()[0, 0])
+        pytest.fail(f"head e={e}, key byte 0x{int(byte[e]):02X}: kernel {out[e, 0].item()}, "
+                    f"want {want[e, 0].item()}")
+
+
 @needs_kernel
 @pytest.mark.parametrize("unpack", UNPACKS)
 def test_edge_keys_on_the_kernel(monkeypatch, unpack):
