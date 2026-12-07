@@ -1,10 +1,31 @@
 """What a quantized KV cache does to a real model's output.
 
     python -m quality.kv_quality --model Qwen/Qwen3-0.6B --windows 32
+    python -m quality.kv_quality --data pg19 --length 32768 --windows 16 --formats bf16,kv4,k8v4 --no-probe
+    python -m quality.kv_quality --recall --length 8192 --formats bf16,kv4,k8v4
 
 Every attention layer's keys and values are rounded through a cache format before
 attention reads them, the way a quantized KV cache would store them, then the model's
-perplexity on WikiText-2 (test split) is measured. Formats:
+perplexity is measured on one of two text sources (--data):
+
+    wikitext  WikiText-2 test, all articles joined and cut into windows of --length tokens
+    pg19      PG19 test books (emozilla/pg19-test, pinned revision), each tokenized on its own;
+              one window from the start of every book at least --length tokens long, so every
+              position has real preceding context from the same book
+
+Loss is computed per token (the LM head runs on 4096 positions at a time) and also
+saved per window as NLL sums and token counts by position bucket (BUCKET_EDGES: 0 to 2k,
+2k to 8k, 8k to 32k, 32k to 64k, 64k up). A token's position is the number of tokens
+before it. The whole window perplexity is exp(total NLL / tokens), as before.
+
+--recall replaces perplexity with an exact recall test: a context of records
+"k<5 hex>: <8 digits>" filling --length tokens (fixed seed), then 32 lookup lines that
+repeat the keys of records spread evenly from start to end, each followed by its value.
+One teacher forced pass per format scores every answer token: its top prediction matches
+or not, and its NLL. An answer is fully correct when all its tokens match, which is when
+greedy decoding would reproduce it.
+
+Formats:
 
     bf16      the model as is (the reference)
     fp8       each element cast to E4M3, no scale (SGLang's fp8_e4m3 KV cache default)
@@ -52,9 +73,11 @@ import hashlib
 import json
 import math
 import pathlib
+import random
 import time
 
 import torch
+import torch.nn.functional as F
 from transformers import AttentionInterface, AutoModelForCausalLM, AutoTokenizer
 from transformers.integrations.sdpa_attention import sdpa_attention_forward
 
@@ -66,8 +89,16 @@ SG = ("sg-nvfp4", "sg-nvfp4-k", "sg-nvfp4-v", "k8-sgv4", "sg-mx", "sg-mx-k", "sg
 CENTERED = ("cent-id", "kv4c", "kv4ch", "cent-id-cal", "kv4c-cal", "kv4ch-cal")
 ALL_FORMATS = ORIGINAL + ("kv4h-k", "rot-id") + SG + CENTERED
 FORMATS = ORIGINAL
-STATE = {"fmt": "bf16", "probe": None, "faithful": False, "layer": None, "calib": None}
+STATE = {"fmt": "bf16", "probe": None, "faithful": False, "layer": None, "calib": None, "causal_checked": False}
 CAL_MEAN = {}  # layer index -> mean key over the calibration window, [1, Hkv, 1, d] FP32
+
+BUCKET_EDGES = (0, 2048, 8192, 32768, 65536)          # tokens before the predicted token
+BUCKET_LABELS = ("0 to 2k", "2k to 8k", "8k to 32k", "32k to 64k", "64k up")
+LM_HEAD_CHUNK = 4096
+PG19 = ("emozilla/pg19-test", "c5e39bf32e33f9111323aa68d7d9000d22722035")  # repo, pinned revision
+RECALL_SEED = 0
+RECALL_LOOKUPS = 32
+RECALL_QUARTERS = ("0 to 25%", "25 to 50%", "50 to 75%", "75 to 100%")
 
 
 def _fp8_round(x):
@@ -207,7 +238,22 @@ def _block_crest(x):
     return (b.abs().amax(-1) / b.pow(2).mean(-1).sqrt().clamp(min=1e-12)).mean().item()
 
 
+def _check_causal(module, attention_mask, kwargs):
+    """Once per run: SDPA must get no mask and is_causal, so it can use its own causal
+    kernels. A dense mask at 64k tokens would be T x T and rule out the flash kernel."""
+    causal = kwargs.get("is_causal")
+    causal = getattr(module, "is_causal", True) if causal is None else causal
+    if attention_mask is not None or not causal:
+        shape = None if attention_mask is None else tuple(attention_mask.shape)
+        raise SystemExit(f"attention guard: layer {module.layer_idx} was called with attention_mask "
+                         f"{shape} and is_causal {causal}. This script expects attention_mask None and "
+                         f"is_causal True; a dense mask would cost T x T memory at long windows.")
+    STATE["causal_checked"] = True
+
+
 def rounded_attention(module, query, key, value, attention_mask, **kwargs):
+    if not STATE["causal_checked"]:
+        _check_causal(module, attention_mask, kwargs)
     STATE["layer"] = module.layer_idx
     if STATE["calib"] is not None:
         STATE["calib"].setdefault(module.layer_idx, []).append(key.float().mean(dim=2, keepdim=True))
@@ -246,6 +292,30 @@ def wikitext_windows(tok, length, count):
     return [ids[i * length:(i + 1) * length] for i in range(n)], ids.numel()
 
 
+def pg19_windows(tok, length, count):
+    """One window from the start of each PG19 test book at least `length` tokens long, in
+    dataset order, up to `count`. Each book is tokenized on its own."""
+    from datasets import load_dataset
+    ds = load_dataset(PG19[0], split="test", revision=PG19[1])
+    out, eligible = [], 0
+    for text in ds["text"]:
+        ids = tok(text, return_tensors="pt").input_ids[0]
+        if ids.numel() >= length:
+            eligible += 1
+            if len(out) < count:
+                out.append(ids[:length])
+    return out, {"books": len(ds), "books_long_enough": eligible}
+
+
+def load_windows(tok, data, length, count):
+    if data == "pg19":
+        windows, info = pg19_windows(tok, length, count)
+        return windows, {"source": "pg19", "repo": PG19[0], "revision": PG19[1], **info}
+    windows, total = wikitext_windows(tok, length, count)
+    return windows, {"source": "wikitext", "repo": "Salesforce/wikitext wikitext-2-raw-v1 test",
+                     "tokens_total": total}
+
+
 @torch.no_grad()
 def calibrate(model, tok, length, device):
     """Mean key per layer and KV head over the first `length` tokens of WikiText-2 train,
@@ -262,14 +332,109 @@ def calibrate(model, tok, length, device):
 
 
 @torch.no_grad()
+def token_nll(model, x):
+    """Per token NLL and top 1 prediction for x [1, L]: element i scores token i + 1 given
+    tokens 0..i. The LM head runs on LM_HEAD_CHUNK positions at a time, so logits for the
+    whole window never exist at once, and no KV cache is kept."""
+    h = model.model(input_ids=x, use_cache=False).last_hidden_state
+    nll, top = [], []
+    for s in range(0, x.shape[1] - 1, LM_HEAD_CHUNK):
+        e = min(s + LM_HEAD_CHUNK, x.shape[1] - 1)
+        logits = model.lm_head(h[:, s:e]).float()[0]
+        nll.append(F.cross_entropy(logits, x[0, s + 1:e + 1], reduction="none"))
+        top.append(logits.argmax(-1))
+    return torch.cat(nll), torch.cat(top)
+
+
+@torch.no_grad()
 def perplexity(model, windows, device):
-    nll, n = 0.0, 0
+    """Whole window perplexity, exp(total NLL / tokens), and per window NLL sums and token
+    counts by position bucket."""
+    edges = torch.tensor(BUCKET_EDGES[1:])
+    nll_total, n_total, sums, counts = 0.0, 0, [], []
     for w in windows:
-        x = w[None].to(device)
-        out = model(x, labels=x)
-        nll += out.loss.item() * (x.shape[1] - 1)
-        n += x.shape[1] - 1
-    return math.exp(nll / n)
+        nll = token_nll(model, w[None].to(device))[0].cpu().double()   # MPS has no float64
+        pos = torch.arange(1, nll.numel() + 1)          # tokens before each predicted token
+        b = torch.bucketize(pos, edges, right=True)
+        s = torch.zeros(len(BUCKET_LABELS), dtype=torch.float64).index_add_(0, b, nll)
+        c = torch.bincount(b, minlength=len(BUCKET_LABELS))
+        sums.append(s.tolist())
+        counts.append(c.tolist())
+        nll_total += nll.sum().item()
+        n_total += nll.numel()
+    return math.exp(nll_total / n_total), {"nll_sum": sums, "tokens": counts}
+
+
+def recall_prompt(tok, length, seed=RECALL_SEED, lookups=RECALL_LOOKUPS):
+    """Records "k<5 hex>: <8 digits>" filling `length` tokens with the lookup section, then
+    `lookups` lines repeating the keys of records spread evenly from first to last, in a
+    fixed shuffled order, each followed by its value. Returns the token ids and, per lookup,
+    the record index, the record's first token, and the token indices of the answer."""
+    rng = random.Random(seed)
+    pool = max(length // 4, lookups)
+    keys = [f"k{x:05x}" for x in rng.sample(range(16 ** 5), pool)]
+    values = [f"{rng.randrange(10 ** 8):08d}" for _ in range(pool)]
+    records = [f"{k}: {v}\n" for k, v in zip(keys, values)]
+
+    def build(n):
+        picks = [round(i * (n - 1) / (lookups - 1)) for i in range(lookups)]
+        order = list(range(lookups))
+        random.Random(seed + 1).shuffle(order)
+        context = "".join(records[:n])
+        text, spans = context + "\n", {}
+        for i in order:
+            j = picks[i]
+            text += f"{keys[j]}: "
+            spans[i] = (len(text), len(text) + 8)
+            text += f"{values[j]}\n"
+        return text, len(context), picks, spans
+
+    def n_tokens(n):
+        return len(tok(build(n)[0]).input_ids)
+
+    lo, hi = lookups, pool                               # largest n whose text fits in `length`
+    assert n_tokens(lo) <= length, "window too short for the lookups"
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if n_tokens(mid) <= length else (lo, mid - 1)
+    text, context_chars, picks, spans = build(lo)
+    enc = tok(text, return_offsets_mapping=True)
+    ids, offsets = enc.input_ids, enc.offset_mapping
+    record_start = [sum(len(r) for r in records[:j]) for j in picks]
+    first_token = lambda c: next(t for t, (a, b) in enumerate(offsets) if b > c)
+    items = []
+    for i in range(lookups):
+        a, b = spans[i]
+        answer = [t for t, (s, e) in enumerate(offsets) if e > a and s < b and e > s]
+        assert answer and answer[0] > 0
+        items.append({"lookup": i, "record": picks[i], "record_token": first_token(record_start[i]),
+                      "answer_tokens": answer})
+    context_tokens = first_token(context_chars)
+    return torch.tensor(ids), items, {"records": lo, "tokens": len(ids), "context_tokens": context_tokens}
+
+
+@torch.no_grad()
+def recall(model, ids, items, device):
+    """Score every answer token of every lookup from one teacher forced pass."""
+    nll, top = (t.cpu() for t in token_nll(model, ids[None].to(device)))
+    out = []
+    for it in items:
+        t = torch.tensor(it["answer_tokens"])
+        hit = (top[t - 1] == ids[t])
+        out.append({**it, "tokens": len(t), "correct_tokens": int(hit.sum()),
+                    "fully_correct": bool(hit.all()), "nll": float(nll[t - 1].double().sum())})
+    by_quarter = {}
+    for q, label in enumerate(RECALL_QUARTERS):
+        rows = [r for r in out if min(3, 4 * r["lookup"] // len(out)) == q]
+        by_quarter[label] = {
+            "lookups": len(rows),
+            "token_accuracy": sum(r["correct_tokens"] for r in rows) / sum(r["tokens"] for r in rows),
+            "fully_correct": sum(r["fully_correct"] for r in rows) / len(rows),
+            "mean_answer_nll": sum(r["nll"] for r in rows) / len(rows)}
+    overall = {"token_accuracy": sum(r["correct_tokens"] for r in out) / sum(r["tokens"] for r in out),
+               "fully_correct": sum(r["fully_correct"] for r in out) / len(out),
+               "mean_answer_nll": sum(r["nll"] for r in out) / len(out)}
+    return {"overall": overall, "by_depth": by_quarter, "lookups": out}
 
 
 def main():
@@ -284,6 +449,8 @@ def main():
                    help=f"comma list from {','.join(ALL_FORMATS)}; bf16 first")
     p.add_argument("--decode-faithful", action="store_true")
     p.add_argument("--no-probe", action="store_true")
+    p.add_argument("--data", choices=("wikitext", "pg19"), default="wikitext")
+    p.add_argument("--recall", action="store_true", help="run the exact recall test instead of perplexity")
     args = p.parse_args()
     global FORMATS
     FORMATS = tuple(args.formats.split(","))
@@ -293,14 +460,27 @@ def main():
     tok = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(
         args.model, dtype=torch.bfloat16, attn_implementation="rounded_kv").to(args.device).eval()
-    windows, total = wikitext_windows(tok, args.length, args.windows)
-    print(f"{args.model} on {args.device}: {len(windows)} windows of {args.length} tokens "
-          f"(of {total} in WikiText-2 test)")
+    # token_nll applies lm_head itself, so the model must not transform logits after it.
+    scaled = [a for a in ("final_logit_softcapping", "logit_scale", "logits_scaling")
+              if getattr(model.config, a, None) not in (None, 1, 1.0)]
+    if scaled:
+        raise SystemExit(f"{args.model} transforms its logits ({', '.join(scaled)}); token_nll does not")
+
+    if args.recall:
+        ids, items, info = recall_prompt(tok, args.length)
+        windows, data = [], {"source": "recall", "seed": RECALL_SEED, "lookups": RECALL_LOOKUPS, **info}
+        print(f"{args.model} on {args.device}: recall, {info['records']} records, {info['tokens']} tokens, "
+              f"{RECALL_LOOKUPS} lookups")
+    else:
+        windows, data = load_windows(tok, args.data, args.length, args.windows)
+        if not windows:
+            raise SystemExit(f"no {args.data} window of {args.length} tokens")
+        print(f"{args.model} on {args.device}: {len(windows)} windows of {args.length} tokens ({data})")
 
     import transformers
     here = pathlib.Path(__file__).parent
     sha = lambda f: hashlib.sha256((here / f).read_bytes()).hexdigest()
-    result = {"model": args.model, "length": args.length, "windows": len(windows),
+    result = {"model": args.model, "length": args.length, "windows": len(windows), "data": data,
               "decode_faithful": args.decode_faithful,
               "env": {"torch": torch.__version__, "cuda": torch.version.cuda,
                       "transformers": transformers.__version__,
@@ -324,13 +504,39 @@ def main():
     if any(f.endswith("-cal") for f in FORMATS):
         calibrate(model, tok, args.length, args.device)
         result["calibration"] = {"source": "wikitext-2-raw-v1 train, first tokens", "tokens": args.length}
+    if args.recall:
+        result.pop("ppl")
+        result["recall"] = {}
+        for fmt in FORMATS:
+            STATE["fmt"] = fmt
+            t = time.time()
+            r = result["recall"][fmt] = recall(model, ids, items, args.device)
+            o = r["overall"]
+            print(f"  {fmt:6s} fully correct {o['fully_correct']:.3f}  token accuracy {o['token_accuracy']:.3f}"
+                  f"  mean answer NLL {o['mean_answer_nll']:.3f}  {time.time() - t:5.1f} s", flush=True)
+            for label, q in r["by_depth"].items():
+                print(f"         depth {label:10s} fully correct {q['fully_correct']:.3f}"
+                      f"  token accuracy {q['token_accuracy']:.3f}  NLL {q['mean_answer_nll']:.3f}")
+            with open(args.out, "w") as f:
+                json.dump(result, f, indent=1)
+        print(f"wrote {args.out}")
+        return
+
+    result["buckets"] = {"edges": BUCKET_EDGES, "labels": BUCKET_LABELS,
+                         "position": "tokens before the predicted token"}
+    result["by_position"] = {}
     for fmt in FORMATS:
         STATE["fmt"] = fmt
         t = time.time()
-        result["ppl"][fmt] = perplexity(model, windows, args.device)
+        result["ppl"][fmt], result["by_position"][fmt] = perplexity(model, windows, args.device)
         base = result["ppl"]["bf16"]
+        bp = result["by_position"][fmt]
+        tok_b = [sum(c[i] for c in bp["tokens"]) for i in range(len(BUCKET_LABELS))]
+        nll_b = [sum(s[i] for s in bp["nll_sum"]) for i in range(len(BUCKET_LABELS))]
+        buckets = "  ".join(f"{BUCKET_LABELS[i]}: {math.exp(nll_b[i] / tok_b[i]):.3f}"
+                            for i in range(len(BUCKET_LABELS)) if tok_b[i])
         print(f"  {fmt:6s} perplexity {result['ppl'][fmt]:8.3f}  ({result['ppl'][fmt] / base - 1:+.2%})"
-              f"  {time.time() - t:5.1f} s", flush=True)
+              f"  {time.time() - t:5.1f} s  [{buckets}]", flush=True)
         with open(args.out, "w") as f:
             json.dump(result, f, indent=1)
 
