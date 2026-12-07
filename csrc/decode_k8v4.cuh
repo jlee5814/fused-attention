@@ -5,12 +5,11 @@
 // Compiled only when FA_K8V4_IMPLEMENTED is defined (setup.py: FA_K8V4=1). Without it
 // this file is empty, so builds A to D compile exactly as before.
 //
-// Four places are Jae's to write, each marked "JAE GAP n" with an #error:
+// Jae wrote four gaps, each marked with a JAE GAP n comment:
 //   1. the key load, step 1 of k8v4_keys
 //   2. the key decode by table lookup, k8_decode<0>
 //   3. the key decode by bit construction, k8_decode<1>
 //   4. the score scaling after the warp sum, step 2 of k8v4_keys
-// Remove each #error as its gap is filled.
 #ifdef FA_K8V4_IMPLEMENTED
 
 #include <torch/extension.h>
@@ -39,10 +38,17 @@ template <int UNPACK>
 __device__ __forceinline__ float k8_decode(uint32_t w, int e, const float* stab) {
   if constexpr (UNPACK == 0) {
     // ---- JAE GAP 2: key decode, table lookup (DECODE_K8_UNPACK=0) ----
-#error "JAE GAP 2 (Jae writes this): E4M3 key decode by table lookup in k8_decode<0>"
+    return stab[(w >> (8 * e)) & 0xFF];
   } else {
     // ---- JAE GAP 3: key decode, bit construction (DECODE_K8_UNPACK=1) ----
-#error "JAE GAP 3 (Jae writes this): E4M3 key decode by bit construction in k8_decode<1>"
+    const uint32_t b    = (w >> (8 * e)) & 0xFF;  // this element's byte
+    const uint32_t sign = (b & 0x80u) << 24;      // bit 7 -> bit 31
+    const uint32_t mag  = b & 0x7Fu;              // exponent and mantissa, 7 bits
+    if (mag < 8u) {                               // exponent field 0: zero, subnormals 
+      const float sub = (float)mag * 0x1p-9f;
+      return sign ? -sub : sub;
+    }
+    return __uint_as_float(sign | ((mag << 20) + 0x3C000000u));
   }
 }
 
@@ -73,8 +79,12 @@ __device__ __forceinline__ void k8v4_keys(
   for (int u = 0; u < N; ++u) {
     const uint8_t* kr = kx + (size_t)(j + u) * RK;
     const uint8_t* vr = vx + (size_t)(j + u) * RV;
-    // ---- JAE GAP 1: key load into kw[u] from kr ----
-#error "JAE GAP 1 (Jae writes this): key load into kw[u] in k8v4_keys step 1"
+    // ---- JAE GAP 1: key load, one word per lane ----
+    if constexpr (D == 128) {
+      kw[u] = reinterpret_cast<const uint32_t*>(kr)[lane];
+    } else {
+      kw[u] = reinterpret_cast<const uint16_t*>(kr)[lane];
+    }
     if constexpr (D == 128) {
       vc[u] = reinterpret_cast<const uint16_t*>(vr)[lane];
     } else {
@@ -93,7 +103,11 @@ __device__ __forceinline__ void k8v4_keys(
       part += qreg[e] * k8_decode<UNPACK>(kw[u], e, stab);
     const float sum = warp_reduce_sum(part);
     // ---- JAE GAP 4: score scaling, s[u] from sum (inv_sqrt_d, and any decoder 0 factor) ----
-#error "JAE GAP 4 (Jae writes this): score scaling after the warp sum in k8v4_keys step 2"
+    if constexpr (UNPACK == 0) {
+      s[u] = sum * (2.f * inv_sqrt_d);
+    } else {
+      s[u] = sum * inv_sqrt_d;
+    }
   }
 
   // 3. Softmax for the group (build E), or the score as the weight (build G).
