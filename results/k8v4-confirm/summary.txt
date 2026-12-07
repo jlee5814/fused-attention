@@ -1,0 +1,19 @@
+Build E, d = 128, us over three repeats (min / median / max)
+   Skv | decoder | n |      min   median      max |   E/A   E/C
+  2048 |   table | 3 |    115.6    115.8    116.0 |  0.90  1.16
+  2048 |     bit | 3 |    102.0    102.1    103.0 |  0.79  1.03
+  4096 |   table | 3 |    195.2    195.4    195.8 |  0.85  1.14
+  4096 |     bit | 3 |    175.0    175.6    176.3 |  0.77  1.02
+ 16384 |   table | 3 |    570.8    570.8    571.1 |  0.80  1.17
+ 16384 |     bit | 3 |    513.9    516.2    519.7 |  0.72  1.06
+ 65536 |   table | 3 |   2047.7   2047.7   2047.8 |  0.77  1.17
+ 65536 |     bit | 3 |   1859.0   1864.6   1881.2 |  0.71  1.07
+
+table/bit: median E with DECODE_K8_UNPACK=0 over median E with =1
+  2048 | 1.134
+  4096 | 1.113
+ 16384 | 1.106
+ 65536 | 1.098
+
+E/A and E/C divide by the median A and C of the same decoder's sweep.
+E/A below 1: k8v4 beats BF16. E/C above 1: k8v4 trails kv4.
