@@ -1,3 +1,5 @@
+import struct
+
 import pytest
 import torch
 
@@ -163,6 +165,32 @@ def test_reference_is_two_pass_attention_over_the_unpacked_record():
     torch.testing.assert_close(out.float(), (p @ vf).float(), atol=1e-2, rtol=0)
 
 
+def _gap3_decode(b):
+    """GAP 3 of csrc/decode_k8v4.cuh, k8_decode<1>, transcribed line for line."""
+    sign = (b & 0x80) << 24
+    mag = b & 0x7F
+    if mag < 8:
+        sub = mag * 2.0**-9
+        return -sub if sign else sub
+    return struct.unpack("<f", struct.pack("<I", sign | ((mag << 20) + 0x3C000000)))[0]
+
+
+# Checks the GAP 3 formula as transcribed here, not the compiled kernel. Skips 0x7F and
+# 0xFF: the table holds NaN there, and the decoder does not special case them.
+def test_bit_decode_formula_matches_table():
+    table = kv4.e4m3_table().tolist()
+    half = kv4.kernel_scale_table("cpu").tolist()
+    bad = []
+    for b in range(256):
+        if b in NAN_BYTES:
+            continue
+        got = _gap3_decode(b)
+        if not (got == table[b] and got == 2 * half[b]):
+            bad.append((b, table[b], 2 * half[b], got))
+    assert not bad, "first mismatches (byte, table, 2*scale, decoded): " + ", ".join(
+        f"0x{b:02X}: {t!r}, {s!r}, {g!r}" for b, t, s, g in bad[:5])
+
+
 # ---- the kernel: needs CUDA and an extension built with FA_K8V4=1 ----
 
 needs_kernel = pytest.mark.skipif(
@@ -194,6 +222,23 @@ def test_kernel_matches_packed_reference(monkeypatch, Sq, Skv, d, unpack):
     out = fused_attention_k8v4(q, k8, v4)
     ref = attention_reference_k8v4(q, k8, v4)
     torch.testing.assert_close(out.float(), ref.float(), atol=1e-2, rtol=0)
+
+
+@needs_kernel
+def test_both_key_decoders_give_identical_output(monkeypatch):
+    """Decoder 0 reads half the value from the table and doubles the score; decoder 1
+    builds the full value. Both are exact in float32, so the outputs must match bit for bit."""
+    for Sq, Skv, d in DECODE_SHAPES:
+        q, k, v = _inputs(Skv, d)
+        k8, v4 = _packed(k, v)
+        out = {}
+        for unpack in UNPACKS:
+            monkeypatch.setenv("DECODE_K8_UNPACK", unpack)
+            out[unpack] = fused_attention_k8v4(q, k8, v4)
+        if not torch.equal(out["0"], out["1"]):
+            diff = (out["0"].float() - out["1"].float()).abs()
+            pytest.fail(f"Skv={Skv}, d={d}: max abs diff {diff.max().item()}, "
+                        f"{int((diff != 0).sum())} of {diff.numel()} elements differ")
 
 
 @needs_kernel
