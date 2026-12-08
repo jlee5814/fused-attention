@@ -1,0 +1,10 @@
+exit code: 0
+file time: 219 s
+per case (dtype, length: correct of 32, generation wall time):
+  auto 8192: 32/32 correct, 1.6 s
+  auto 32768: 32/32 correct, 4.7 s
+  fp4_mx_block16 8192: 32/32 correct, 1.8 s
+  fp4_mx_block16 32768: 10/32 correct, 5.7 s
+unittest:
+  Ran 4 tests in 206.806s
+  OK (expected failures=1)

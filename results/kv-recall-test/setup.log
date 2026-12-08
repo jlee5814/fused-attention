@@ -1,0 +1,74 @@
+index, name, memory.total [MiB]
+0, NVIDIA H100 80GB HBM3, 81559 MiB
+Preparing worktree (detached HEAD 3d4f065)
+Updating files:  67% (9237/13672)Updating files:  68% (9297/13672)Updating files:  69% (9434/13672)Updating files:  70% (9571/13672)Updating files:  71% (9708/13672)Updating files:  72% (9844/13672)Updating files:  73% (9981/13672)Updating files:  74% (10118/13672)Updating files:  75% (10254/13672)Updating files:  76% (10391/13672)Updating files:  77% (10528/13672)Updating files:  78% (10665/13672)Updating files:  79% (10801/13672)Updating files:  80% (10938/13672)Updating files:  81% (11075/13672)Updating files:  82% (11212/13672)Updating files:  83% (11348/13672)Updating files:  84% (11485/13672)Updating files:  85% (11622/13672)Updating files:  86% (11758/13672)Updating files:  87% (11895/13672)Updating files:  88% (12032/13672)Updating files:  89% (12169/13672)Updating files:  90% (12305/13672)Updating files:  91% (12442/13672)Updating files:  92% (12579/13672)Updating files:  93% (12715/13672)Updating files:  94% (12852/13672)Updating files:  95% (12989/13672)Updating files:  96% (13126/13672)Updating files:  97% (13262/13672)Updating files:  98% (13399/13672)Updating files:  99% (13536/13672)Updating files: 100% (13672/13672)Updating files: 100% (13672/13672), done.
+HEAD is now at 3d4f065 [Fix] linear-attn: Key KDA fused-accept scratch by request row (#56157)
+info: downloading installer
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 3 components
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+Using CPython 3.12.3 interpreter at: /usr/local/bin/python3
+Creating virtual environment at: venv
+Activate with: source venv/bin/activate
+installing sglang from source (compiles Rust extensions; several minutes)
+ + yarl==1.25.1
+ + z3-solver==4.15.4.0
+ + zstandard==0.26.0
+import ok: /workspace/kvrt/sg/python/sglang/__init__.py
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Your IP address has downloaded a large amount without being logged in over the last 30 days. To protect our platform health, once it reaches the max quota for anonymous downloads, downloads will be throttled or blocked. Log in to use your account's own allowance.
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Fetching 10 files:  10%|█         | 1/10 [00:00<00:02,  3.65it/s]Fetching 10 files:  50%|█████     | 5/10 [00:00<00:00, 10.80it/s]Fetching 10 files:  70%|███████   | 7/10 [00:02<00:01,  1.97it/s]Fetching 10 files:  90%|█████████ | 9/10 [00:05<00:00,  1.24it/s]Fetching 10 files: 100%|██████████| 10/10 [00:06<00:00,  1.27it/s]Fetching 10 files: 100%|██████████| 10/10 [00:06<00:00,  1.58it/s]
+/workspace/.cache/huggingface/hub/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c
+date: 2026-12-08T15:24:03Z
+repo: git unavailable
+sglang: 3d4f0658d19e0db14c20b03f120ba74be814f361 plus kv_recall_test.patch (sha256 f82595c0126a713d96410bcc1347bc260f997d9f4a72f01bb7163b54428041e7)
+gpus: NVIDIA H100 80GB HBM3, 81559 MiB, 595.112.07
+torch: 2.14.1+cu130 13.0  triton: 3.8.0
+transformers: 5.19.0
+model: Qwen/Qwen3-4B
+setup: 697 s (total 697 s)
