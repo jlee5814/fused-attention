@@ -1,0 +1,25 @@
+SGLang server exact recall, Qwen/Qwen3-4B, triton attention backend; only the KV format differs
+fully correct = the generated text starts with the expected 8 digits; depth quarters of 8 lookups each
+
+How the two tests ask differ: the harness asked all 32 lookups in one teacher forced pass over
+context + every lookup line (each lookup sees the earlier lookup lines and their answers), and every
+query read its own rounded K and V. The server answers each lookup separately by greedy generation,
+with the lookup line right after the context and no other lookup lines; it prefills in chunks, attends
+to the current chunk unrounded, and reads the radix cached context from the quantized KV pool.
+
+case               length  fully | by depth quarter | harness (results/kv-length-sg)
+bf16                 8192  32/32 | 8/8 8/8 8/8 8/8 | bf16 32/32 | 8 8 8 8
+bf16                32768  32/32 | 8/8 8/8 8/8 8/8 | bf16 32/32 | 8 8 8 8
+fp8_e4m3             8192  32/32 | 8/8 8/8 8/8 8/8 | n/a
+fp8_e4m3            32768  29/32 | 8/8 6/8 7/8 8/8 | n/a
+fp4_mx_block16       8192  32/32 | 8/8 8/8 8/8 8/8 | sg-mx 32/32 | 8 8 8 8
+fp4_mx_block16      32768  10/32 | 3/8 1/8 2/8 4/8 | sg-mx 0/32 | 0 0 0 0
+control_fp4_main     8192  32/32 | 8/8 8/8 8/8 8/8 | sg-mx 32/32 | 8 8 8 8
+
+control: fp4_mx_block16 at 8k on main against main + PR 55549: 25/32 generated texts identical
+
+harness: fp8_e4m3 was not among the harness formats for this model; n/a
+
+notes:
+  fp8_e4m3 32768: wrong answers, first three: 64434469->'00000000\nk67', 75881859->'23456189\nk59', 42120549->'42554701\nk53'
+  fp4_mx_block16 32768: wrong answers, first three: 64434469->'64434463\n\nk6', 82873634->'333333333333', 67357052->'00000000\nk00'

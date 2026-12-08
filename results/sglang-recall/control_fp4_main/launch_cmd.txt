@@ -1,0 +1,2 @@
+python -m sglang.launch_server --model-path Qwen/Qwen3-4B --host 127.0.0.1 --port 30000 --attention-backend triton --kv-cache-dtype fp4_mx_block16 --context-length 40960 --max-total-tokens 80000 
+tree: main (214cdae83982fe33e402600694b26685a360bb21, 0 changed files)

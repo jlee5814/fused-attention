@@ -1,0 +1,5 @@
+setup: 746 s (total 746 s)
+control_fp4_main: 149 s (total 895 s)
+bf16: 92 s (total 987 s)
+fp8_e4m3: 94 s (total 1081 s)
+fp4_mx_block16: 96 s (total 1177 s)

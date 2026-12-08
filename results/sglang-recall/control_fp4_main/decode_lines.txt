@@ -1,0 +1,3 @@
+[2026-12-08 03:50:25 PID15496] Decode batch, #running-req: 1, #token: 7674, token usage: 0.10, cuda graph: True, gen throughput (token/s): 18.79, #queue-req: 0
+[2026-12-08 03:50:27 PID15496] Decode batch, #running-req: 1, #token: 7684, token usage: 0.10, cuda graph: True, gen throughput (token/s): 19.68, #queue-req: 0
+[2026-12-08 03:50:29 PID15496] Decode batch, #running-req: 1, #token: 7679, token usage: 0.10, cuda graph: True, gen throughput (token/s): 18.77, #queue-req: 0
