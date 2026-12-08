@@ -1,0 +1,3115 @@
+diff --git a/python/sglang/kernels/ops/attention/decode_attention.py b/python/sglang/kernels/ops/attention/decode_attention.py
+index c11ce8688181..36e44e59b875 100644
+--- a/python/sglang/kernels/ops/attention/decode_attention.py
++++ b/python/sglang/kernels/ops/attention/decode_attention.py
+@@ -255,6 +255,187 @@ def _extract_kv_strides(buf, page_size: int):
+     return slot_stride, head_stride, page_stride, tok_stride
+ 
+ 
++def _extract_fp4_mx_scale_strides(
++    scale_buf: Optional[torch.Tensor],
++    kv_head_num: int,
++    head_dim: int,
++    page_size: int,
++):
++    """Extract (slot_stride, head_stride, page_stride, tok_stride) for an
++    ``fp4_mx_block16`` per-block-16 scale buffer.
++
++    Accepts either the flattened 2-D layout ``[max_slots, kv_head_num * (head_dim // 16)]``
++    allocated by ``FP4MXBlock16KVCacheMethod`` or a 3-D
++    ``[max_slots, kv_head_num, head_dim // 16]`` layout.
++    """
++    if scale_buf is None:
++        return 0, 0, 0, 0
++    if head_dim % 16 != 0:
++        raise ValueError(
++            f"fp4_mx_block16 requires head_dim divisible by 16, got {head_dim}"
++        )
++    scale_dim = head_dim // 16
++    if scale_buf.ndim == 2:
++        expected_cols = kv_head_num * scale_dim
++        if scale_buf.shape[1] != expected_cols or scale_buf.stride(1) != 1:
++            raise ValueError(
++                f"unexpected fp4_mx_block16 2-D scale shape={scale_buf.shape}, "
++                f"stride={scale_buf.stride()}, expected contiguous (*, {expected_cols})"
++            )
++        slot_stride, head_stride = scale_buf.stride(0), scale_dim
++    elif scale_buf.ndim == 3:
++        if (
++            scale_buf.shape[1] != kv_head_num
++            or scale_buf.shape[2] != scale_dim
++            or scale_buf.stride(2) != 1
++        ):
++            raise ValueError(
++                f"unexpected fp4_mx_block16 3-D scale shape={scale_buf.shape}, "
++                f"stride={scale_buf.stride()}, expected contiguous (*, {kv_head_num}, {scale_dim})"
++            )
++        slot_stride, head_stride = scale_buf.stride(0), scale_buf.stride(1)
++    else:
++        raise ValueError(
++            f"unexpected fp4_mx_block16 scale buffer ndim={scale_buf.ndim}, "
++            f"shape={scale_buf.shape}"
++        )
++    return slot_stride, head_stride, slot_stride * page_size, slot_stride
++
++
++def _fp4_mx_is_aligned(
++    buf: Optional[torch.Tensor],
++    scale_buf: Optional[torch.Tensor],
++    buf_strides: Tuple[int, int, int, int],
++    scale_strides: Tuple[int, int, int, int],
++    block_d: int,
++) -> bool:
++    """Return True when packed KV and E8M0 scale rows satisfy vector-load alignment."""
++    if buf is None or scale_buf is None or block_d < 16:
++        return False
++    scale_align = min(16, block_d // 16)
++    buf_ok = buf.data_ptr() % 8 == 0 and all(s % 8 == 0 for s in buf_strides)
++    scale_ok = scale_align <= 1 or (
++        scale_buf.data_ptr() % scale_align == 0
++        and all(s % scale_align == 0 for s in scale_strides)
++    )
++    return buf_ok and scale_ok
++
++
++@triton.jit
++def _dequant_fp4_mx_block16(
++    packed_u8,
++    scale_u8,
++    BLOCK_N: tl.constexpr,
++    BLOCK_D: tl.constexpr,
++):
++    """Dequantize a contiguous ``[BLOCK_N, BLOCK_D // 2]`` packed ``fp4_mx_block16``
++    tile and its ``[BLOCK_N, BLOCK_D // 16]`` E8M0 scale tile into a BF16
++    ``[BLOCK_N, BLOCK_D]`` tile.
++
++    Matches ``FP4MXBlock16KVQuantizeUtil.batched_dequantize`` bit-for-bit:
++    - low nibble -> even head-dim index; high nibble -> odd head-dim index
++    - E2M1 magnitudes: {0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0} with sign bit 0x8
++    - per-16-element shared exponent scale: exp2(scale_u8 - 127)
++    """
++    lo = packed_u8 & 0x0F
++    hi = packed_u8 >> 4
++    n = tl.interleave(lo, hi).to(tl.int32)
++    mag = n & 0x07
++    scale_i32 = scale_u8.to(tl.int32)
++    # BF16 shares IEEE-754's exact 8-bit exponent with FP32 and has 7 mantissa bits
++    # (E2M1 needs 1), so constructing BF16 bits directly and multiplying by the exact
++    # BF16 power-of-two scale is bit-identical to FP32 dequant + cast across all
++    # scale_u8 in [0, 255] while avoiding int->fp32->bf16 conversions.
++    sign = (n & 0x08) << 12
++    val_bits = (tl.where(mag >= 2, 0x3F00 + (mag << 6), mag * 0x3F00) | sign).to(
++        tl.uint16
++    )
++    val = val_bits.to(tl.bfloat16, bitcast=True)
++    scale_bits = tl.where(scale_i32 == 0, 0x0040, scale_i32 << 7).to(tl.uint16)
++    scale = scale_bits.to(tl.bfloat16, bitcast=True)
++    out = tl.reshape(val, [BLOCK_N, BLOCK_D // 16, 16]) * scale[:, :, None]
++    return tl.reshape(out, [BLOCK_N, BLOCK_D])
++
++
++@triton.jit
++def _load_dequant_fp4_mx_block16(
++    Buf,
++    Scale_Buf,
++    kv_loc,
++    cur_kv_head,
++    mask_n,
++    stride_bs,
++    stride_h,
++    stride_page,
++    stride_tok,
++    stride_s_bs,
++    stride_s_h,
++    stride_s_page,
++    stride_s_tok,
++    D_START: tl.constexpr,
++    BLOCK_N: tl.constexpr,
++    BLOCK_D: tl.constexpr,
++    D_LIMIT: tl.constexpr,
++    PAGE_SIZE: tl.constexpr,
++    TRANSPOSED: tl.constexpr,
++    ALIGNED_LOAD: tl.constexpr = False,
++):
++    """Gather one contiguous ``[BLOCK_N, BLOCK_D // 2]`` packed-byte tile and one
++    ``[BLOCK_N, BLOCK_D // 16]`` E8M0 scale tile, dequantize to BF16 in registers,
++    and transpose in registers when ``TRANSPOSED=True``."""
++    cur_kv_head_i64 = cur_kv_head.to(tl.int64)
++    offs_d_byte = (D_START // 2) + tl.arange(0, BLOCK_D // 2)
++    offs_d_scale = (D_START // 16) + tl.arange(0, BLOCK_D // 16)
++    SCALE_ALIGN: tl.constexpr = 16 if BLOCK_D >= 256 else (BLOCK_D // 16)
++    if ALIGNED_LOAD:
++        offs_d_byte = tl.max_contiguous(
++            tl.multiple_of(offs_d_byte, BLOCK_D // 2), BLOCK_D // 2
++        )
++        offs_d_scale = tl.max_contiguous(
++            tl.multiple_of(offs_d_scale, BLOCK_D // 16), BLOCK_D // 16
++        )
++
++    if PAGE_SIZE == 1:
++        kv_loc_i64 = kv_loc.to(tl.int64)
++        row_buf_1d = kv_loc_i64 * stride_bs + cur_kv_head_i64 * stride_h
++        row_s_1d = kv_loc_i64 * stride_s_bs + cur_kv_head_i64 * stride_s_h
++    else:
++        page_id = (kv_loc // PAGE_SIZE).to(tl.int64)
++        tok_in_p = (kv_loc % PAGE_SIZE).to(tl.int64)
++        row_buf_1d = (
++            page_id * stride_page + tok_in_p * stride_tok + cur_kv_head_i64 * stride_h
++        )
++        row_s_1d = (
++            page_id * stride_s_page
++            + tok_in_p * stride_s_tok
++            + cur_kv_head_i64 * stride_s_h
++        )
++    if ALIGNED_LOAD:
++        row_buf_1d = tl.multiple_of(row_buf_1d, 8)
++        if SCALE_ALIGN > 1:
++            row_s_1d = tl.multiple_of(row_s_1d, SCALE_ALIGN)
++
++    if D_START + BLOCK_D <= D_LIMIT:
++        mask_byte = mask_n[:, None]
++        mask_scale = mask_n[:, None]
++    else:
++        mask_byte = mask_n[:, None] & (offs_d_byte[None, :] < (D_LIMIT // 2))
++        mask_scale = mask_n[:, None] & (offs_d_scale[None, :] < (D_LIMIT // 16))
++
++    packed_u8 = tl.load(
++        Buf + row_buf_1d[:, None] + offs_d_byte[None, :], mask=mask_byte, other=0
++    )
++    scale_u8 = tl.load(
++        Scale_Buf + row_s_1d[:, None] + offs_d_scale[None, :],
++        mask=mask_scale,
++        other=127,
++    )
++    out = _dequant_fp4_mx_block16(packed_u8, scale_u8, BLOCK_N=BLOCK_N, BLOCK_D=BLOCK_D)
++    if TRANSPOSED:
++        out = tl.trans(out)
++    return out
++
++
+ @triton.jit
+ def tanh(x):
+     # Tanh is just a scaled sigmoid
+@@ -305,6 +486,18 @@ def _fwd_kernel_stage1(
+     aux0_len=0,
+     uneven_batch=None,
+     ROTATE_BATCH: tl.constexpr = False,
++    K_Scale_Buffer=None,
++    V_Scale_Buffer=None,
++    stride_sk_bs=0,
++    stride_sk_h=0,
++    stride_sk_page=0,
++    stride_sk_tok=0,
++    stride_sv_bs=0,
++    stride_sv_h=0,
++    stride_sv_page=0,
++    stride_sv_tok=0,
++    IS_FP4_MX_BLOCK16: tl.constexpr = False,
++    IS_FP4_ALIGNED: tl.constexpr = False,
+ ):
+     cur_batch = tl.program_id(0)
+     cur_head = tl.program_id(1)
+@@ -357,29 +550,58 @@ def _fwd_kernel_stage1(
+             # Page-aware KV address math. At PAGE_SIZE==1 (legacy
+             # / non-shared / shared-at-ps=1), Triton specializes the
+             # else-branch away and the SASS is byte-identical to today.
+-            if PAGE_SIZE == 1:
+-                offs_buf_k = (
+-                    kv_loc[:, None] * stride_buf_kbs
+-                    + cur_kv_head * stride_buf_kh
+-                    + offs_d[None, :]
++            if IS_FP4_MX_BLOCK16:
++                k = _load_dequant_fp4_mx_block16(
++                    K_Buffer,
++                    K_Scale_Buffer,
++                    kv_loc,
++                    cur_kv_head,
++                    offs_n < split_kv_end,
++                    stride_buf_kbs,
++                    stride_buf_kh,
++                    stride_buf_kpage,
++                    stride_buf_ktok,
++                    stride_sk_bs,
++                    stride_sk_h,
++                    stride_sk_page,
++                    stride_sk_tok,
++                    D_START=0,
++                    BLOCK_N=BLOCK_N,
++                    BLOCK_D=BLOCK_DMODEL,
++                    D_LIMIT=Lk,
++                    PAGE_SIZE=PAGE_SIZE,
++                    TRANSPOSED=False,
++                    ALIGNED_LOAD=IS_FP4_ALIGNED,
+                 )
+             else:
+-                page_id = kv_loc // PAGE_SIZE
+-                tok_in_p = kv_loc % PAGE_SIZE
+-                offs_buf_k = (
+-                    page_id[:, None] * stride_buf_kpage
+-                    + tok_in_p[:, None] * stride_buf_ktok
+-                    + cur_kv_head * stride_buf_kh
+-                    + offs_d[None, :]
++                if PAGE_SIZE == 1:
++                    offs_buf_k = (
++                        kv_loc[:, None] * stride_buf_kbs
++                        + cur_kv_head * stride_buf_kh
++                        + offs_d[None, :]
++                    )
++                else:
++                    page_id = kv_loc // PAGE_SIZE
++                    tok_in_p = kv_loc % PAGE_SIZE
++                    offs_buf_k = (
++                        page_id[:, None] * stride_buf_kpage
++                        + tok_in_p[:, None] * stride_buf_ktok
++                        + cur_kv_head * stride_buf_kh
++                        + offs_d[None, :]
++                    )
++                k = tl.load(
++                    K_Buffer + offs_buf_k,
++                    mask=(offs_n[:, None] < split_kv_end) & (mask_d[None, :]),
++                    other=0.0,
+                 )
+-            k = tl.load(
+-                K_Buffer + offs_buf_k,
+-                mask=(offs_n[:, None] < split_kv_end) & (mask_d[None, :]),
+-                other=0.0,
+-            )
+             # Reduce in fp32; a bf16 tl.sum rounds each partial sum in compiler order.
+-            # Cast the product, not q and k, to avoid a fp32 [BLOCK_N, D] tile.
+-            qk = tl.sum((q[None, :] * k).to(tl.float32), 1)
++            # Cast the product, not q and k, to avoid a fp32 [BLOCK_N, D] tile, except
++            # when fp4_mx_block16 dequantizes KV to bf16 while Q is fp16 (65504 -> 65536
++            # overflows fp16, and promoting both to fp32 preserves fp16 Q mantissa).
++            if IS_FP4_MX_BLOCK16 and q.dtype != k.dtype:
++                qk = tl.sum(q[None, :].to(tl.float32) * k.to(tl.float32), 1)
++            else:
++                qk = tl.sum((q[None, :] * k).to(tl.float32), 1)
+             qk *= sm_scale_withk
+ 
+             if logit_cap > 0:
+@@ -404,24 +626,48 @@ def _fwd_kernel_stage1(
+ 
+             qk = tl.where(offs_n < split_kv_end, qk, float("-inf"))
+ 
+-            if PAGE_SIZE == 1:
+-                offs_buf_v = (
+-                    kv_loc[:, None] * stride_buf_vbs
+-                    + cur_kv_head * stride_buf_vh
+-                    + offs_dv[None, :]
++            if IS_FP4_MX_BLOCK16:
++                v = _load_dequant_fp4_mx_block16(
++                    V_Buffer,
++                    V_Scale_Buffer,
++                    kv_loc,
++                    cur_kv_head,
++                    offs_n < split_kv_end,
++                    stride_buf_vbs,
++                    stride_buf_vh,
++                    stride_buf_vpage,
++                    stride_buf_vtok,
++                    stride_sv_bs,
++                    stride_sv_h,
++                    stride_sv_page,
++                    stride_sv_tok,
++                    D_START=0,
++                    BLOCK_N=BLOCK_N,
++                    BLOCK_D=BLOCK_DV,
++                    D_LIMIT=Lv,
++                    PAGE_SIZE=PAGE_SIZE,
++                    TRANSPOSED=False,
++                    ALIGNED_LOAD=IS_FP4_ALIGNED,
+                 )
+             else:
+-                offs_buf_v = (
+-                    page_id[:, None] * stride_buf_vpage
+-                    + tok_in_p[:, None] * stride_buf_vtok
+-                    + cur_kv_head * stride_buf_vh
+-                    + offs_dv[None, :]
++                if PAGE_SIZE == 1:
++                    offs_buf_v = (
++                        kv_loc[:, None] * stride_buf_vbs
++                        + cur_kv_head * stride_buf_vh
++                        + offs_dv[None, :]
++                    )
++                else:
++                    offs_buf_v = (
++                        page_id[:, None] * stride_buf_vpage
++                        + tok_in_p[:, None] * stride_buf_vtok
++                        + cur_kv_head * stride_buf_vh
++                        + offs_dv[None, :]
++                    )
++                v = tl.load(
++                    V_Buffer + offs_buf_v,
++                    mask=(offs_n[:, None] < split_kv_end) & (mask_dv[None, :]),
++                    other=0.0,
+                 )
+-            v = tl.load(
+-                V_Buffer + offs_buf_v,
+-                mask=(offs_n[:, None] < split_kv_end) & (mask_dv[None, :]),
+-                other=0.0,
+-            )
+ 
+             n_e_max = tl.maximum(tl.max(qk, 0), e_max)
+             re_scale = tl.exp(e_max - n_e_max)
+@@ -474,14 +720,17 @@ def _decode_att_m_fwd(
+     score_mod=None,
+     aux_tensors=None,
+     uneven_batch=None,
++    k_scale_buffer=None,
++    v_scale_buffer=None,
+ ):
+     BLOCK = 64
+     # [TODO] work around SGPR limit on MI3xx
+     if _is_hip:
+         BLOCK = 8
+     MAX_KV_SPLITS = max_kv_splits
+-    Lk = k_buffer.shape[-1]
+-    Lv = v_buffer.shape[-1]
++    is_fp4_mx_block16 = k_scale_buffer is not None
++    Lk = k_buffer.shape[-1] * 2 if is_fp4_mx_block16 else k_buffer.shape[-1]
++    Lv = v_buffer.shape[-1] * 2 if is_fp4_mx_block16 else v_buffer.shape[-1]
+ 
+     kv_head_num = k_buffer.shape[-2]
+ 
+@@ -506,6 +755,29 @@ def _decode_att_m_fwd(
+     v_slot_stride, v_head_stride, v_page_stride, v_tok_stride = _extract_kv_strides(
+         v_buffer, page_size
+     )
++    sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride = (
++        _extract_fp4_mx_scale_strides(k_scale_buffer, kv_head_num, Lk, page_size)
++    )
++    sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride = (
++        _extract_fp4_mx_scale_strides(v_scale_buffer, kv_head_num, Lv, page_size)
++    )
++    fp4_aligned = (
++        is_fp4_mx_block16
++        and _fp4_mx_is_aligned(
++            k_buffer,
++            k_scale_buffer,
++            (k_slot_stride, k_head_stride, k_page_stride, k_tok_stride),
++            (sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride),
++            BLOCK_DMODEL,
++        )
++        and _fp4_mx_is_aligned(
++            v_buffer,
++            v_scale_buffer,
++            (v_slot_stride, v_head_stride, v_page_stride, v_tok_stride),
++            (sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride),
++            BLOCK_DV,
++        )
++    )
+ 
+     aux0, aux0_stride_t, aux0_stride_h, aux0_len = unpack_aux_tensors(
+         score_mod, aux_tensors
+@@ -553,6 +825,18 @@ def _decode_att_m_fwd(
+         aux0_len=aux0_len,
+         uneven_batch=uneven_batch,
+         ROTATE_BATCH=_rotate_batch(batch, uneven_batch),
++        K_Scale_Buffer=k_scale_buffer,
++        V_Scale_Buffer=v_scale_buffer,
++        stride_sk_bs=sk_slot_stride,
++        stride_sk_h=sk_head_stride,
++        stride_sk_page=sk_page_stride,
++        stride_sk_tok=sk_tok_stride,
++        stride_sv_bs=sv_slot_stride,
++        stride_sv_h=sv_head_stride,
++        stride_sv_page=sv_page_stride,
++        stride_sv_tok=sv_tok_stride,
++        IS_FP4_MX_BLOCK16=is_fp4_mx_block16,
++        IS_FP4_ALIGNED=fp4_aligned,
+     )
+ 
+ 
+@@ -609,6 +893,18 @@ def _fwd_grouped_kernel_stage1(
+     ROTATE_BATCH: tl.constexpr = False,
+     SPLIT_STRIDE: tl.constexpr = 0,
+     V_TOKENS_LAST: tl.constexpr = False,
++    K_Scale_Buffer=None,
++    V_Scale_Buffer=None,
++    stride_sk_bs=0,
++    stride_sk_h=0,
++    stride_sk_page=0,
++    stride_sk_tok=0,
++    stride_sv_bs=0,
++    stride_sv_h=0,
++    stride_sv_page=0,
++    stride_sv_tok=0,
++    IS_FP4_MX_BLOCK16: tl.constexpr = False,
++    IS_FP4_ALIGNED: tl.constexpr = False,
+ ):
+     cur_batch = tl.program_id(0)
+     cur_head_id = tl.program_id(1)
+@@ -715,7 +1011,7 @@ def _fwd_grouped_kernel_stage1(
+             # bf16 cache. (Do NOT "optimize" this back to q.to(fp8) on gfx1250.)
+             # On all other platforms keep the original downcast of q to the KV dtype.
+             # TODO: remove this branch once the gfx1250 fp8 tl.dot issue is resolved.
+-            if IS_GFX1250:
++            if IS_GFX1250 or IS_FP4_MX_BLOCK16:
+                 q_k = q
+             else:
+                 q_k = q.to(K_Buffer.dtype.element_ty)
+@@ -731,40 +1027,95 @@ def _fwd_grouped_kernel_stage1(
+                     other=0,
+                 )
+                 # Page-aware KV address math (see _fwd_kernel_stage1).
+-                if PAGE_SIZE == 1:
+-                    offs_buf_k = kv_loc[None, :] * stride_buf_kbs + base_offs_k
+-                else:
+-                    page_id = kv_loc // PAGE_SIZE
+-                    tok_in_p = kv_loc % PAGE_SIZE
+-                    offs_buf_k = (
+-                        page_id[None, :] * stride_buf_kpage
+-                        + tok_in_p[None, :] * stride_buf_ktok
+-                        + base_offs_k
++                if IS_FP4_MX_BLOCK16:
++                    k = _load_dequant_fp4_mx_block16(
++                        K_Buffer,
++                        K_Scale_Buffer,
++                        kv_loc,
++                        cur_kv_head,
++                        offs_n < split_kv_end,
++                        stride_buf_kbs,
++                        stride_buf_kh,
++                        stride_buf_kpage,
++                        stride_buf_ktok,
++                        stride_sk_bs,
++                        stride_sk_h,
++                        stride_sk_page,
++                        stride_sk_tok,
++                        D_START=0,
++                        BLOCK_N=BLOCK_N,
++                        BLOCK_D=BLOCK_DMODEL,
++                        D_LIMIT=Lk,
++                        PAGE_SIZE=PAGE_SIZE,
++                        TRANSPOSED=True,
++                        ALIGNED_LOAD=IS_FP4_ALIGNED,
+                     )
+-                k = tl.load(
+-                    K_Buffer + offs_buf_k,
+-                    mask=(offs_n[None, :] < split_kv_end) & (mask_d[:, None]),
+-                    other=0.0,
+-                )
+-                if IS_GFX1250:
+-                    qk = tl.dot(q_k, k.to(q_k.dtype))
+                 else:
+-                    qk = tl.dot(q_k, k)
+-                if BLOCK_DPE > 0:
+                     if PAGE_SIZE == 1:
+-                        offs_buf_kpe = kv_loc[None, :] * stride_buf_kbs + base_offs_kpe
++                        offs_buf_k = kv_loc[None, :] * stride_buf_kbs + base_offs_k
+                     else:
+-                        offs_buf_kpe = (
++                        page_id = kv_loc // PAGE_SIZE
++                        tok_in_p = kv_loc % PAGE_SIZE
++                        offs_buf_k = (
+                             page_id[None, :] * stride_buf_kpage
+                             + tok_in_p[None, :] * stride_buf_ktok
+-                            + base_offs_kpe
++                            + base_offs_k
+                         )
+-                    kpe = tl.load(
+-                        K_Buffer + offs_buf_kpe,
+-                        mask=(offs_n[None, :] < split_kv_end) & (mask_dpe[:, None]),
++                    k = tl.load(
++                        K_Buffer + offs_buf_k,
++                        mask=(offs_n[None, :] < split_kv_end) & (mask_d[:, None]),
+                         other=0.0,
+                     )
+-                    qk += tl.dot(qpe, kpe.to(qpe.dtype))
++                if IS_FP4_MX_BLOCK16 and q_k.dtype != k.dtype:
++                    qk = tl.dot(q_k.to(tl.float32), k.to(tl.float32))
++                elif IS_GFX1250:
++                    qk = tl.dot(q_k, k.to(q_k.dtype))
++                else:
++                    qk = tl.dot(q_k, k)
++                if BLOCK_DPE > 0:
++                    if IS_FP4_MX_BLOCK16:
++                        kpe = _load_dequant_fp4_mx_block16(
++                            K_Buffer,
++                            K_Scale_Buffer,
++                            kv_loc,
++                            cur_kv_head,
++                            offs_n < split_kv_end,
++                            stride_buf_kbs,
++                            stride_buf_kh,
++                            stride_buf_kpage,
++                            stride_buf_ktok,
++                            stride_sk_bs,
++                            stride_sk_h,
++                            stride_sk_page,
++                            stride_sk_tok,
++                            D_START=BLOCK_DMODEL,
++                            BLOCK_N=BLOCK_N,
++                            BLOCK_D=BLOCK_DPE,
++                            D_LIMIT=Lk,
++                            PAGE_SIZE=PAGE_SIZE,
++                            TRANSPOSED=True,
++                            ALIGNED_LOAD=IS_FP4_ALIGNED,
++                        )
++                    else:
++                        if PAGE_SIZE == 1:
++                            offs_buf_kpe = (
++                                kv_loc[None, :] * stride_buf_kbs + base_offs_kpe
++                            )
++                        else:
++                            offs_buf_kpe = (
++                                page_id[None, :] * stride_buf_kpage
++                                + tok_in_p[None, :] * stride_buf_ktok
++                                + base_offs_kpe
++                            )
++                        kpe = tl.load(
++                            K_Buffer + offs_buf_kpe,
++                            mask=(offs_n[None, :] < split_kv_end) & (mask_dpe[:, None]),
++                            other=0.0,
++                        )
++                    if IS_FP4_MX_BLOCK16 and qpe.dtype != kpe.dtype:
++                        qk += tl.dot(qpe.to(tl.float32), kpe.to(tl.float32))
++                    else:
++                        qk += tl.dot(qpe, kpe.to(qpe.dtype))
+                 qk *= sm_scale_withk
+ 
+                 if logit_cap > 0:
+@@ -798,6 +1149,29 @@ def _fwd_grouped_kernel_stage1(
+                 )
+                 if HAS_MLA:
+                     v = tl.trans(k)
++                elif IS_FP4_MX_BLOCK16:
++                    v = _load_dequant_fp4_mx_block16(
++                        V_Buffer,
++                        V_Scale_Buffer,
++                        kv_loc,
++                        cur_kv_head,
++                        offs_n < split_kv_end,
++                        stride_buf_vbs,
++                        stride_buf_vh,
++                        stride_buf_vpage,
++                        stride_buf_vtok,
++                        stride_sv_bs,
++                        stride_sv_h,
++                        stride_sv_page,
++                        stride_sv_tok,
++                        D_START=0,
++                        BLOCK_N=BLOCK_N,
++                        BLOCK_D=BLOCK_DV,
++                        D_LIMIT=Lv,
++                        PAGE_SIZE=PAGE_SIZE,
++                        TRANSPOSED=False,
++                        ALIGNED_LOAD=IS_FP4_ALIGNED,
++                    )
+                 elif V_TOKENS_LAST:
+                     if PAGE_SIZE == 1:
+                         offs_buf_v = kv_loc[None, :] * stride_buf_vbs + base_offs_v
+@@ -838,7 +1212,7 @@ def _fwd_grouped_kernel_stage1(
+                 # fp32 SDPA reference (recovers gfx1250 R1 GSM8K ~0.82 -> ~0.92 with
+                 # attention idealized). On other platforms restore the p.to(v.dtype) cast.
+                 # TODO: remove this branch once the gfx1250 bf16 P·V issue is resolved.
+-                if IS_GFX1250:
++                if IS_GFX1250 or (IS_FP4_MX_BLOCK16 and q_k.dtype != v.dtype):
+                     acc += tl.dot(p, v.to(tl.float32), out_dtype=tl.float32)
+                 else:
+                     acc += tl.dot(p.to(v.dtype), v)
+@@ -896,10 +1270,13 @@ def _decode_grouped_att_m_fwd(
+     tune_mla: bool = False,
+     forced_kv_splits: int = 0,
+     uneven_batch=None,
++    k_scale_buffer=None,
++    v_scale_buffer=None,
+ ):
+     BLOCK = 32
+-    Lk = k_buffer.shape[-1]
+-    Lv = v_buffer.shape[-1]
++    is_fp4_mx_block16 = k_scale_buffer is not None
++    Lk = k_buffer.shape[-1] * 2 if is_fp4_mx_block16 else k_buffer.shape[-1]
++    Lv = v_buffer.shape[-1] * 2 if is_fp4_mx_block16 else v_buffer.shape[-1]
+ 
+     # [TODO] work around shmem limit on MI3xx
+     if _is_hip and Lk >= 576:
+@@ -934,6 +1311,11 @@ def _decode_grouped_att_m_fwd(
+         # https://github.com/triton-lang/triton/blob/main/third_party/amd/backend/compiler.py
+         extra_kargs = {"waves_per_eu": 1, "matrix_instr_nonkdim": 16, "kpack": 2}
+         num_stages = 1
++    elif is_fp4_mx_block16 and Lk <= 256 and Lv <= 256:
++        # Packed fp4_mx_block16 tiles are ~3.6x smaller than BF16, so a larger N tile
++        # and deeper pipeline overlap HBM loads with register dequantization and MMA.
++        BLOCK = 64
++        num_stages = 3
+ 
+     if tune_mla:
+         # num_warps reorders the fp32 accumulation, so whoever declined the batch-wide
+@@ -962,6 +1344,29 @@ def _decode_grouped_att_m_fwd(
+     v_slot_stride, v_head_stride, v_page_stride, v_tok_stride = _extract_kv_strides(
+         v_buffer, page_size
+     )
++    sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride = (
++        _extract_fp4_mx_scale_strides(k_scale_buffer, kv_head_num, Lk, page_size)
++    )
++    sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride = (
++        _extract_fp4_mx_scale_strides(v_scale_buffer, kv_head_num, Lv, page_size)
++    )
++    fp4_aligned = (
++        is_fp4_mx_block16
++        and _fp4_mx_is_aligned(
++            k_buffer,
++            k_scale_buffer,
++            (k_slot_stride, k_head_stride, k_page_stride, k_tok_stride),
++            (sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride),
++            BLOCK_DMODEL,
++        )
++        and _fp4_mx_is_aligned(
++            v_buffer,
++            v_scale_buffer,
++            (v_slot_stride, v_head_stride, v_page_stride, v_tok_stride),
++            (sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride),
++            BLOCK_DV,
++        )
++    )
+ 
+     aux0, aux0_stride_t, aux0_stride_h, aux0_len = unpack_aux_tensors(
+         score_mod, aux_tensors
+@@ -1021,7 +1426,20 @@ def _decode_grouped_att_m_fwd(
+         SPLIT_STRIDE=split_stride,
+         # MLA ignores the flag; keep it False there so one kernel is compiled, not two.
+         V_TOKENS_LAST=not has_mla
++        and not is_fp4_mx_block16
+         and _v_tokens_last(batch=batch, kv_dtype=v_buffer.dtype, head_dim=Lv),
++        K_Scale_Buffer=k_scale_buffer,
++        V_Scale_Buffer=v_scale_buffer,
++        stride_sk_bs=sk_slot_stride,
++        stride_sk_h=sk_head_stride,
++        stride_sk_page=sk_page_stride,
++        stride_sk_tok=sk_tok_stride,
++        stride_sv_bs=sv_slot_stride,
++        stride_sv_h=sv_head_stride,
++        stride_sv_page=sv_page_stride,
++        stride_sv_tok=sv_tok_stride,
++        IS_FP4_MX_BLOCK16=is_fp4_mx_block16,
++        IS_FP4_ALIGNED=fp4_aligned,
+         **extra_kargs,
+     )
+ 
+@@ -1189,10 +1607,11 @@ def _decode_softmax_reducev_fwd(
+     stop_at_request_splits: bool = False,
+     lse_out=None,
+     gate_sink=None,
++    is_fp4_mx_block16: bool = False,
+ ):
+     batch, head_num = q.shape[0], q.shape[1]
+     gate, gate_sinks = gate_sink if gate_sink is not None else (None, None)
+-    Lv = v_buffer.shape[-1]
++    Lv = v_buffer.shape[-1] * 2 if is_fp4_mx_block16 else v_buffer.shape[-1]
+     BLOCK_DV = triton.next_power_of_2(Lv)
+ 
+     MAX_KV_SPLITS = max_kv_splits
+@@ -1269,7 +1688,13 @@ def decode_attention_fwd_normal(
+     stop_at_request_splits: bool = False,
+     lse_out=None,
+     gate_sink=None,
++    k_scale_buffer=None,
++    v_scale_buffer=None,
+ ):
++    assert (k_scale_buffer is None) == (v_scale_buffer is None), (
++        "k_scale_buffer and v_scale_buffer must either both be provided or both be None"
++    )
++    is_fp4_mx_block16 = k_scale_buffer is not None
+     _decode_att_m_fwd(
+         q,
+         k_buffer,
+@@ -1287,6 +1712,8 @@ def decode_attention_fwd_normal(
+         score_mod=score_mod,
+         aux_tensors=aux_tensors,
+         uneven_batch=uneven_batch,
++        k_scale_buffer=k_scale_buffer,
++        v_scale_buffer=v_scale_buffer,
+     )
+     _decode_softmax_reducev_fwd(
+         attn_logits,
+@@ -1302,6 +1729,7 @@ def decode_attention_fwd_normal(
+         stop_at_request_splits=stop_at_request_splits,
+         lse_out=lse_out,
+         gate_sink=gate_sink,
++        is_fp4_mx_block16=is_fp4_mx_block16,
+     )
+ 
+ 
+@@ -1330,8 +1758,19 @@ def decode_attention_fwd_grouped(
+     stop_at_request_splits: bool = False,
+     lse_out=None,
+     gate_sink=None,
++    k_scale_buffer=None,
++    v_scale_buffer=None,
+ ):
+-    tune_mla, forced_kv_splits = _mla_launch_plan(q, k_buffer, max_kv_splits, has_mla)
++    assert (k_scale_buffer is None) == (v_scale_buffer is None), (
++        "k_scale_buffer and v_scale_buffer must either both be provided or both be None"
++    )
++    is_fp4_mx_block16 = k_scale_buffer is not None
++    if is_fp4_mx_block16:
++        tune_mla, forced_kv_splits = False, 0
++    else:
++        tune_mla, forced_kv_splits = _mla_launch_plan(
++            q, k_buffer, max_kv_splits, has_mla
++        )
+     _decode_grouped_att_m_fwd(
+         q,
+         k_buffer,
+@@ -1353,6 +1792,8 @@ def decode_attention_fwd_grouped(
+         tune_mla=tune_mla,
+         forced_kv_splits=forced_kv_splits,
+         uneven_batch=uneven_batch,
++        k_scale_buffer=k_scale_buffer,
++        v_scale_buffer=v_scale_buffer,
+     )
+     _decode_softmax_reducev_fwd(
+         attn_logits,
+@@ -1370,6 +1811,7 @@ def decode_attention_fwd_grouped(
+         stop_at_request_splits=stop_at_request_splits,
+         lse_out=lse_out,
+         gate_sink=gate_sink,
++        is_fp4_mx_block16=is_fp4_mx_block16,
+     )
+ 
+ 
+@@ -1404,6 +1846,8 @@ def decode_attention_fwd(
+     stop_at_request_splits: bool = False,
+     lse_out=None,
+     gate_sink=None,
++    k_scale_buffer=None,
++    v_scale_buffer=None,
+ ):
+     """``stop_at_request_splits``: the merge walks each request's own split count
+     instead of the whole budget. It skips the empty tail of a large budget
+@@ -1412,11 +1856,16 @@ def decode_attention_fwd(
+ 
+     lse_out (batch, heads) FP32, if given, receives each query's natural-log LSE.
+     gate_sink (gate (batch, heads * dv), sinks (batch, heads)), if given, scales the
+-    output by sigmoid(gate) * sigmoid(lse - sink) in the reduction."""
++    output by sigmoid(gate) * sigmoid(lse - sink) in the reduction.
++    k_scale_buffer / v_scale_buffer: optional per-block-16 E8M0 uint8 scale buffers
++    for inline ``fp4_mx_block16`` KV dequantization."""
+     assert gate_sink is None or sinks is None, (
+         "the gate-sink epilogue replaces the sink path"
+     )
+-    if lse_out is not None or gate_sink is not None:
++    assert (k_scale_buffer is None) == (v_scale_buffer is None), (
++        "k_scale_buffer and v_scale_buffer must either both be provided or both be None"
++    )
++    if lse_out is not None or gate_sink is not None or k_scale_buffer is not None:
+         enable_lean = False
+     assert max_kv_splits == attn_logits.shape[2]
+     assert q.shape[0] <= kv_indptr.shape[0] - 1
+@@ -1492,6 +1941,8 @@ def decode_attention_fwd(
+             stop_at_request_splits=stop_at_request_splits,
+             lse_out=lse_out,
+             gate_sink=gate_sink,
++            k_scale_buffer=k_scale_buffer,
++            v_scale_buffer=v_scale_buffer,
+         )
+     else:
+         # GQA/MQA/MLA
+@@ -1520,6 +1971,8 @@ def decode_attention_fwd(
+             stop_at_request_splits=stop_at_request_splits,
+             lse_out=lse_out,
+             gate_sink=gate_sink,
++            k_scale_buffer=k_scale_buffer,
++            v_scale_buffer=v_scale_buffer,
+         )
+ 
+ 
+diff --git a/python/sglang/kernels/ops/attention/extend_attention.py b/python/sglang/kernels/ops/attention/extend_attention.py
+index 6a7bff07734e..fd73eb849239 100644
+--- a/python/sglang/kernels/ops/attention/extend_attention.py
++++ b/python/sglang/kernels/ops/attention/extend_attention.py
+@@ -25,7 +25,12 @@
+ import triton.language as tl
+ 
+ from sglang.kernels.arch import current_arch
+-from sglang.kernels.ops.attention.decode_attention import _extract_kv_strides
++from sglang.kernels.ops.attention.decode_attention import (
++    _extract_fp4_mx_scale_strides,
++    _extract_kv_strides,
++    _fp4_mx_is_aligned,
++    _load_dequant_fp4_mx_block16,
++)
+ from sglang.kernels.ops.attention.dflash_block_splitkv import dflash_block_splitkv
+ from sglang.kernels.ops.attention.score_mod import unpack_aux_tensors
+ from sglang.srt.environ import envs
+@@ -468,6 +473,18 @@ def _fwd_kernel(
+     aux0_stride_t=0,
+     aux0_stride_h=0,
+     aux0_len=0,
++    K_Scale_Buffer=None,
++    V_Scale_Buffer=None,
++    stride_sk_bs=0,
++    stride_sk_h=0,
++    stride_sk_page=0,
++    stride_sk_tok=0,
++    stride_sv_bs=0,
++    stride_sv_h=0,
++    stride_sv_page=0,
++    stride_sv_tok=0,
++    IS_FP4_MX_BLOCK16: tl.constexpr = False,
++    IS_FP4_ALIGNED: tl.constexpr = False,
+ ):
+     if USE_COMPACT_TILE_GRID:
+         output_tile = tl.program_id(0)
+@@ -618,27 +635,51 @@ def _fwd_kernel(
+             # Page-aware KV address math. At PAGE_SIZE==1
+             # (legacy / non-shared / shared-at-ps=1), Triton specializes
+             # the else-branch away — byte-identical SASS to today.
+-            if PAGE_SIZE == 1:
+-                # load k in transposed way
+-                offs_buf_k = (
+-                    offs_kv_loc[None, :] * stride_buf_kbs
+-                    + cur_kv_head * stride_buf_kh
+-                    + offs_d[:, None]
++            if IS_FP4_MX_BLOCK16:
++                k = _load_dequant_fp4_mx_block16(
++                    K_Buffer,
++                    K_Scale_Buffer,
++                    offs_kv_loc,
++                    cur_kv_head,
++                    mask_n,
++                    stride_buf_kbs,
++                    stride_buf_kh,
++                    stride_buf_kpage,
++                    stride_buf_ktok,
++                    stride_sk_bs,
++                    stride_sk_h,
++                    stride_sk_page,
++                    stride_sk_tok,
++                    D_START=0,
++                    BLOCK_N=BLOCK_N_PREFIX,
++                    BLOCK_D=BLOCK_DMODEL,
++                    D_LIMIT=Lq,
++                    PAGE_SIZE=PAGE_SIZE,
++                    TRANSPOSED=True,
++                    ALIGNED_LOAD=IS_FP4_ALIGNED,
+                 )
+             else:
+-                page_id = offs_kv_loc // PAGE_SIZE
+-                tok_in_p = offs_kv_loc % PAGE_SIZE
+-                offs_buf_k = (
+-                    page_id[None, :] * stride_buf_kpage
+-                    + tok_in_p[None, :] * stride_buf_ktok
+-                    + cur_kv_head * stride_buf_kh
+-                    + offs_d[:, None]
++                if PAGE_SIZE == 1:
++                    # load k in transposed way
++                    offs_buf_k = (
++                        offs_kv_loc[None, :] * stride_buf_kbs
++                        + cur_kv_head * stride_buf_kh
++                        + offs_d[:, None]
++                    )
++                else:
++                    page_id = offs_kv_loc // PAGE_SIZE
++                    tok_in_p = offs_kv_loc % PAGE_SIZE
++                    offs_buf_k = (
++                        page_id[None, :] * stride_buf_kpage
++                        + tok_in_p[None, :] * stride_buf_ktok
++                        + cur_kv_head * stride_buf_kh
++                        + offs_d[:, None]
++                    )
++                k = tl.load(
++                    K_Buffer + offs_buf_k,
++                    mask=(mask_n[None, :]) & (mask_d[:, None]),
++                    other=0.0,
+                 )
+-            k = tl.load(
+-                K_Buffer + offs_buf_k,
+-                mask=(mask_n[None, :]) & (mask_d[:, None]),
+-                other=0.0,
+-            )
+             # gfx1250: triton tl.dot(fp8, fp8) returns garbage (~1e34+) for contraction
+             # dim K>=128 (K=64 ok). This prefix read fires when a radix-cache prefix is
+             # reused (prefill reads the cached fp8 KV), and the MLA nope dot has K=512,
+@@ -647,30 +688,58 @@ def _fwd_kernel(
+             # On all other platforms keep the original q.to(k.dtype) downcast, unless
+             # BF16_DOT asks for the same upcast so that q and the dots stay BF16.
+             # TODO: drop IS_GFX1250 here once the gfx1250 fp8 tl.dot issue is resolved.
+-            if IS_GFX1250 or BF16_DOT:
++            if IS_FP4_MX_BLOCK16 and q.dtype != k.dtype:
++                qk = tl.dot(q.to(tl.float32), k.to(tl.float32))
++            elif IS_GFX1250 or BF16_DOT:
+                 qk = tl.dot(q, k.to(q.dtype))
+             else:
+                 qk = tl.dot(q.to(k.dtype), k)
+             if BLOCK_DPE > 0:
+-                if PAGE_SIZE == 1:
+-                    offs_kpe = (
+-                        offs_kv_loc[None, :] * stride_buf_kbs
+-                        + cur_kv_head * stride_buf_kh
+-                        + offs_dpe[:, None]
++                if IS_FP4_MX_BLOCK16:
++                    kpe = _load_dequant_fp4_mx_block16(
++                        K_Buffer,
++                        K_Scale_Buffer,
++                        offs_kv_loc,
++                        cur_kv_head,
++                        mask_n,
++                        stride_buf_kbs,
++                        stride_buf_kh,
++                        stride_buf_kpage,
++                        stride_buf_ktok,
++                        stride_sk_bs,
++                        stride_sk_h,
++                        stride_sk_page,
++                        stride_sk_tok,
++                        D_START=BLOCK_DMODEL,
++                        BLOCK_N=BLOCK_N_PREFIX,
++                        BLOCK_D=BLOCK_DPE,
++                        D_LIMIT=Lq,
++                        PAGE_SIZE=PAGE_SIZE,
++                        TRANSPOSED=True,
++                        ALIGNED_LOAD=IS_FP4_ALIGNED,
+                     )
+                 else:
+-                    offs_kpe = (
+-                        page_id[None, :] * stride_buf_kpage
+-                        + tok_in_p[None, :] * stride_buf_ktok
+-                        + cur_kv_head * stride_buf_kh
+-                        + offs_dpe[:, None]
++                    if PAGE_SIZE == 1:
++                        offs_kpe = (
++                            offs_kv_loc[None, :] * stride_buf_kbs
++                            + cur_kv_head * stride_buf_kh
++                            + offs_dpe[:, None]
++                        )
++                    else:
++                        offs_kpe = (
++                            page_id[None, :] * stride_buf_kpage
++                            + tok_in_p[None, :] * stride_buf_ktok
++                            + cur_kv_head * stride_buf_kh
++                            + offs_dpe[:, None]
++                        )
++                    kpe = tl.load(
++                        K_Buffer + offs_kpe,
++                        mask=mask_n[None, :],
++                        other=0.0,
+                     )
+-                kpe = tl.load(
+-                    K_Buffer + offs_kpe,
+-                    mask=mask_n[None, :],
+-                    other=0.0,
+-                )
+-                if IS_GFX1250 or BF16_DOT:
++                if IS_FP4_MX_BLOCK16 and qpe.dtype != kpe.dtype:
++                    qk += tl.dot(qpe.to(tl.float32), kpe.to(tl.float32))
++                elif IS_GFX1250 or BF16_DOT:
+                     qk += tl.dot(qpe, kpe.to(qpe.dtype))
+                 else:
+                     qk += tl.dot(qpe.to(kpe.dtype), kpe)
+@@ -715,24 +784,48 @@ def _fwd_kernel(
+                 p = tl.exp(qk - n_e_max[:, None])
+             deno = deno * re_scale + tl.sum(p, 1)
+ 
+-            if PAGE_SIZE == 1:
+-                offs_buf_v = (
+-                    offs_kv_loc[:, None] * stride_buf_vbs
+-                    + cur_kv_head * stride_buf_vh
+-                    + offs_dv[None, :]
++            if IS_FP4_MX_BLOCK16:
++                v = _load_dequant_fp4_mx_block16(
++                    V_Buffer,
++                    V_Scale_Buffer,
++                    offs_kv_loc,
++                    cur_kv_head,
++                    mask_n,
++                    stride_buf_vbs,
++                    stride_buf_vh,
++                    stride_buf_vpage,
++                    stride_buf_vtok,
++                    stride_sv_bs,
++                    stride_sv_h,
++                    stride_sv_page,
++                    stride_sv_tok,
++                    D_START=0,
++                    BLOCK_N=BLOCK_N_PREFIX,
++                    BLOCK_D=BLOCK_DV,
++                    D_LIMIT=Lv,
++                    PAGE_SIZE=PAGE_SIZE,
++                    TRANSPOSED=False,
++                    ALIGNED_LOAD=IS_FP4_ALIGNED,
+                 )
+             else:
+-                offs_buf_v = (
+-                    page_id[:, None] * stride_buf_vpage
+-                    + tok_in_p[:, None] * stride_buf_vtok
+-                    + cur_kv_head * stride_buf_vh
+-                    + offs_dv[None, :]
++                if PAGE_SIZE == 1:
++                    offs_buf_v = (
++                        offs_kv_loc[:, None] * stride_buf_vbs
++                        + cur_kv_head * stride_buf_vh
++                        + offs_dv[None, :]
++                    )
++                else:
++                    offs_buf_v = (
++                        page_id[:, None] * stride_buf_vpage
++                        + tok_in_p[:, None] * stride_buf_vtok
++                        + cur_kv_head * stride_buf_vh
++                        + offs_dv[None, :]
++                    )
++                v = tl.load(
++                    V_Buffer + offs_buf_v,
++                    mask=mask_n[:, None] & mask_dv[None, :],
++                    other=0.0,
+                 )
+-            v = tl.load(
+-                V_Buffer + offs_buf_v,
+-                mask=mask_n[:, None] & mask_dv[None, :],
+-                other=0.0,
+-            )
+             if USE_FP8_PREFIX:
+                 p_dot = (p * FP8_MAX).to(v.dtype)
+                 acc = acc * re_scale[:, None] + tl.dot(p_dot, v) * (v_scale / FP8_MAX)
+@@ -740,7 +833,7 @@ def _fwd_kernel(
+                 # keep softmax weights p in fp32 for the P·V dot (do not downcast to bf16)
+                 # on gfx1250; on other platforms restore the original p.to(v.dtype) cast.
+                 # TODO: remove this branch once the gfx1250 bf16 P·V issue is resolved.
+-                if IS_GFX1250:
++                if IS_GFX1250 or (IS_FP4_MX_BLOCK16 and q.dtype != v.dtype):
+                     dot = tl.dot(p, v.to(tl.float32), out_dtype=tl.float32)
+                 elif BF16_DOT:
+                     dot = tl.dot(p.to(q.dtype), v.to(q.dtype))
+@@ -841,7 +934,10 @@ def _fwd_kernel(
+                 K_Extend + offs_k, mask=(mask_n[None, :]) & (mask_d[:, None]), other=0.0
+             )
+ 
+-            qk = tl.dot(q, k, out_dtype=tl.float32)
++            if IS_FP4_MX_BLOCK16 and q.dtype != k.dtype:
++                qk = tl.dot(q.to(tl.float32), k.to(tl.float32), out_dtype=tl.float32)
++            else:
++                qk = tl.dot(q, k, out_dtype=tl.float32)
+             if BLOCK_DPE > 0:
+                 offs_kpe = (
+                     (cur_seq_extend_start_idx + start_n + offs_n[None, :]) * stride_kbs
+@@ -853,7 +949,10 @@ def _fwd_kernel(
+                     mask=mask_n[None, :],
+                     other=0.0,
+                 )
+-                qk += tl.dot(qpe, kpe)
++                if IS_FP4_MX_BLOCK16 and qpe.dtype != kpe.dtype:
++                    qk += tl.dot(qpe.to(tl.float32), kpe.to(tl.float32))
++                else:
++                    qk += tl.dot(qpe, kpe)
+ 
+             if USE_EXP2:
+                 qk *= sm_scale * LOG2E
+@@ -911,7 +1010,7 @@ def _fwd_kernel(
+                 # keep softmax weights p in fp32 for the P·V dot (do not downcast to bf16)
+                 # on gfx1250; on other platforms restore the original p.to(v.dtype) cast.
+                 # TODO: remove this branch once the gfx1250 bf16 P·V issue is resolved.
+-                if IS_GFX1250:
++                if IS_GFX1250 or (IS_FP4_MX_BLOCK16 and q.dtype != v.dtype):
+                     dot = tl.dot(p, v.to(tl.float32), out_dtype=tl.float32)
+                 else:
+                     dot = tl.dot(p.to(v.dtype), v)
+@@ -995,6 +1094,8 @@ def extend_attention_fwd(
+     identity_kv_indices: bool = False,
+     bf16_dot: bool = False,
+     block_boundaries=None,
++    k_scale_buffer=None,
++    v_scale_buffer=None,
+ ):
+     """
+     q_extend, k_extend, v_extend, o_extend: contiguous tensors
+@@ -1204,12 +1305,41 @@ def extend_attention_fwd(
+     if _is_hip:
+         extra_kargs = {"waves_per_eu": 1, "matrix_instr_nonkdim": 16, "kpack": 2}
+ 
++    assert (k_scale_buffer is None) == (v_scale_buffer is None), (
++        "k_scale_buffer and v_scale_buffer must either both be provided or both be None"
++    )
++    is_fp4_mx_block16 = k_scale_buffer is not None
++
+     k_slot_stride, k_head_stride, k_page_stride, k_tok_stride = _extract_kv_strides(
+         k_buffer, page_size
+     )
+     v_slot_stride, v_head_stride, v_page_stride, v_tok_stride = _extract_kv_strides(
+         v_buffer, page_size
+     )
++    kv_head_num = k_buffer.shape[-2]
++    sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride = (
++        _extract_fp4_mx_scale_strides(k_scale_buffer, kv_head_num, Lk, page_size)
++    )
++    sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride = (
++        _extract_fp4_mx_scale_strides(v_scale_buffer, kv_head_num, Lv, page_size)
++    )
++    fp4_aligned = (
++        is_fp4_mx_block16
++        and _fp4_mx_is_aligned(
++            k_buffer,
++            k_scale_buffer,
++            (k_slot_stride, k_head_stride, k_page_stride, k_tok_stride),
++            (sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride),
++            BLOCK_DMODEL,
++        )
++        and _fp4_mx_is_aligned(
++            v_buffer,
++            v_scale_buffer,
++            (v_slot_stride, v_head_stride, v_page_stride, v_tok_stride),
++            (sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride),
++            BLOCK_DV,
++        )
++    )
+ 
+     aux0, aux0_stride_t, aux0_stride_h, aux0_len = unpack_aux_tensors(
+         score_mod, aux_tensors
+@@ -1288,6 +1418,18 @@ def extend_attention_fwd(
+         aux0_stride_t=aux0_stride_t,
+         aux0_stride_h=aux0_stride_h,
+         aux0_len=aux0_len,
++        K_Scale_Buffer=k_scale_buffer,
++        V_Scale_Buffer=v_scale_buffer,
++        stride_sk_bs=sk_slot_stride,
++        stride_sk_h=sk_head_stride,
++        stride_sk_page=sk_page_stride,
++        stride_sk_tok=sk_tok_stride,
++        stride_sv_bs=sv_slot_stride,
++        stride_sv_h=sv_head_stride,
++        stride_sv_page=sv_page_stride,
++        stride_sv_tok=sv_tok_stride,
++        IS_FP4_MX_BLOCK16=is_fp4_mx_block16,
++        IS_FP4_ALIGNED=fp4_aligned,
+         num_warps=num_warps,
+         num_stages=num_stages,
+         **extra_kargs,
+@@ -1348,6 +1490,18 @@ def _fwd_kernel_unified(
+     stride_lse_bs=0,
+     stride_lse_h=0,
+     STORE_LSE: tl.constexpr = False,
++    K_Scale_Buffer=None,
++    V_Scale_Buffer=None,
++    stride_sk_bs=0,
++    stride_sk_h=0,
++    stride_sk_page=0,
++    stride_sk_tok=0,
++    stride_sv_bs=0,
++    stride_sv_h=0,
++    stride_sv_page=0,
++    stride_sv_tok=0,
++    IS_FP4_MX_BLOCK16: tl.constexpr = False,
++    IS_FP4_ALIGNED: tl.constexpr = False,
+ ):
+     """
+     Unified 1-stage kernel for deterministic extend attention.
+@@ -1500,27 +1654,51 @@ def _fwd_kernel_unified(
+             ).to(tl.int64)
+ 
+             # Page-aware KV address math (see _fwd_kernel_stage1).
+-            if PAGE_SIZE == 1:
+-                # Load K
+-                offs_buf_k = (
+-                    offs_kv_loc[None, :] * stride_buf_kbs
+-                    + cur_kv_head * stride_buf_kh
+-                    + offs_d[:, None]
++            if IS_FP4_MX_BLOCK16:
++                k = _load_dequant_fp4_mx_block16(
++                    K_Buffer,
++                    K_Scale_Buffer,
++                    offs_kv_loc,
++                    cur_kv_head,
++                    mask_n,
++                    stride_buf_kbs,
++                    stride_buf_kh,
++                    stride_buf_kpage,
++                    stride_buf_ktok,
++                    stride_sk_bs,
++                    stride_sk_h,
++                    stride_sk_page,
++                    stride_sk_tok,
++                    D_START=0,
++                    BLOCK_N=BLOCK_N,
++                    BLOCK_D=BLOCK_DMODEL,
++                    D_LIMIT=Lq,
++                    PAGE_SIZE=PAGE_SIZE,
++                    TRANSPOSED=True,
++                    ALIGNED_LOAD=IS_FP4_ALIGNED,
+                 )
+             else:
+-                page_id = offs_kv_loc // PAGE_SIZE
+-                tok_in_p = offs_kv_loc % PAGE_SIZE
+-                offs_buf_k = (
+-                    page_id[None, :] * stride_buf_kpage
+-                    + tok_in_p[None, :] * stride_buf_ktok
+-                    + cur_kv_head * stride_buf_kh
+-                    + offs_d[:, None]
++                if PAGE_SIZE == 1:
++                    # Load K
++                    offs_buf_k = (
++                        offs_kv_loc[None, :] * stride_buf_kbs
++                        + cur_kv_head * stride_buf_kh
++                        + offs_d[:, None]
++                    )
++                else:
++                    page_id = offs_kv_loc // PAGE_SIZE
++                    tok_in_p = offs_kv_loc % PAGE_SIZE
++                    offs_buf_k = (
++                        page_id[None, :] * stride_buf_kpage
++                        + tok_in_p[None, :] * stride_buf_ktok
++                        + cur_kv_head * stride_buf_kh
++                        + offs_d[:, None]
++                    )
++                k = tl.load(
++                    K_Buffer + offs_buf_k,
++                    mask=(mask_n[None, :]) & (mask_d[:, None]),
++                    other=0.0,
+                 )
+-            k = tl.load(
+-                K_Buffer + offs_buf_k,
+-                mask=(mask_n[None, :]) & (mask_d[:, None]),
+-                other=0.0,
+-            )
+ 
+             # gfx1250: triton tl.dot(fp8, fp8) returns garbage (~1e34+) for contraction
+             # dim K>=128 (K=64 ok). This prefix read fires when a radix-cache prefix is
+@@ -1529,30 +1707,58 @@ def _fwd_kernel_unified(
+             # downcasting q to fp8. No-op for a bf16 cache. (Do NOT revert to q.to(fp8).)
+             # On all other platforms keep the original q.to(k.dtype) downcast.
+             # TODO: remove this branch once the gfx1250 fp8 tl.dot issue is resolved.
+-            if IS_GFX1250:
++            if IS_FP4_MX_BLOCK16 and q.dtype != k.dtype:
++                qk = tl.dot(q.to(tl.float32), k.to(tl.float32))
++            elif IS_GFX1250:
+                 qk = tl.dot(q, k.to(q.dtype))
+             else:
+                 qk = tl.dot(q.to(k.dtype), k)
+             if BLOCK_DPE > 0:
+-                if PAGE_SIZE == 1:
+-                    offs_kpe = (
+-                        offs_kv_loc[None, :] * stride_buf_kbs
+-                        + cur_kv_head * stride_buf_kh
+-                        + offs_dpe[:, None]
++                if IS_FP4_MX_BLOCK16:
++                    kpe = _load_dequant_fp4_mx_block16(
++                        K_Buffer,
++                        K_Scale_Buffer,
++                        offs_kv_loc,
++                        cur_kv_head,
++                        mask_n,
++                        stride_buf_kbs,
++                        stride_buf_kh,
++                        stride_buf_kpage,
++                        stride_buf_ktok,
++                        stride_sk_bs,
++                        stride_sk_h,
++                        stride_sk_page,
++                        stride_sk_tok,
++                        D_START=BLOCK_DMODEL,
++                        BLOCK_N=BLOCK_N,
++                        BLOCK_D=BLOCK_DPE,
++                        D_LIMIT=Lq,
++                        PAGE_SIZE=PAGE_SIZE,
++                        TRANSPOSED=True,
++                        ALIGNED_LOAD=IS_FP4_ALIGNED,
+                     )
+                 else:
+-                    offs_kpe = (
+-                        page_id[None, :] * stride_buf_kpage
+-                        + tok_in_p[None, :] * stride_buf_ktok
+-                        + cur_kv_head * stride_buf_kh
+-                        + offs_dpe[:, None]
++                    if PAGE_SIZE == 1:
++                        offs_kpe = (
++                            offs_kv_loc[None, :] * stride_buf_kbs
++                            + cur_kv_head * stride_buf_kh
++                            + offs_dpe[:, None]
++                        )
++                    else:
++                        offs_kpe = (
++                            page_id[None, :] * stride_buf_kpage
++                            + tok_in_p[None, :] * stride_buf_ktok
++                            + cur_kv_head * stride_buf_kh
++                            + offs_dpe[:, None]
++                        )
++                    kpe = tl.load(
++                        K_Buffer + offs_kpe,
++                        mask=mask_n[None, :],
++                        other=0.0,
+                     )
+-                kpe = tl.load(
+-                    K_Buffer + offs_kpe,
+-                    mask=mask_n[None, :],
+-                    other=0.0,
+-                )
+-                if IS_GFX1250:
++                if IS_FP4_MX_BLOCK16 and qpe.dtype != kpe.dtype:
++                    qk += tl.dot(qpe.to(tl.float32), kpe.to(tl.float32))
++                elif IS_GFX1250:
+                     qk += tl.dot(qpe, kpe.to(qpe.dtype))
+                 else:
+                     qk += tl.dot(qpe.to(kpe.dtype), kpe)
+@@ -1591,28 +1797,52 @@ def _fwd_kernel_unified(
+             deno = deno * re_scale + tl.sum(p, 1)
+ 
+             # Load V
+-            if PAGE_SIZE == 1:
+-                offs_buf_v = (
+-                    offs_kv_loc[:, None] * stride_buf_vbs
+-                    + cur_kv_head * stride_buf_vh
+-                    + offs_dv[None, :]
++            if IS_FP4_MX_BLOCK16:
++                v = _load_dequant_fp4_mx_block16(
++                    V_Buffer,
++                    V_Scale_Buffer,
++                    offs_kv_loc,
++                    cur_kv_head,
++                    mask_n,
++                    stride_buf_vbs,
++                    stride_buf_vh,
++                    stride_buf_vpage,
++                    stride_buf_vtok,
++                    stride_sv_bs,
++                    stride_sv_h,
++                    stride_sv_page,
++                    stride_sv_tok,
++                    D_START=0,
++                    BLOCK_N=BLOCK_N,
++                    BLOCK_D=BLOCK_DV,
++                    D_LIMIT=Lv,
++                    PAGE_SIZE=PAGE_SIZE,
++                    TRANSPOSED=False,
++                    ALIGNED_LOAD=IS_FP4_ALIGNED,
+                 )
+             else:
+-                offs_buf_v = (
+-                    page_id[:, None] * stride_buf_vpage
+-                    + tok_in_p[:, None] * stride_buf_vtok
+-                    + cur_kv_head * stride_buf_vh
+-                    + offs_dv[None, :]
++                if PAGE_SIZE == 1:
++                    offs_buf_v = (
++                        offs_kv_loc[:, None] * stride_buf_vbs
++                        + cur_kv_head * stride_buf_vh
++                        + offs_dv[None, :]
++                    )
++                else:
++                    offs_buf_v = (
++                        page_id[:, None] * stride_buf_vpage
++                        + tok_in_p[:, None] * stride_buf_vtok
++                        + cur_kv_head * stride_buf_vh
++                        + offs_dv[None, :]
++                    )
++                v = tl.load(
++                    V_Buffer + offs_buf_v,
++                    mask=mask_n[:, None] & mask_dv[None, :],
++                    other=0.0,
+                 )
+-            v = tl.load(
+-                V_Buffer + offs_buf_v,
+-                mask=mask_n[:, None] & mask_dv[None, :],
+-                other=0.0,
+-            )
+             # keep softmax weights p in fp32 for the P·V dot (do not downcast to bf16)
+             # on gfx1250; on other platforms restore the original p.to(v.dtype) cast.
+             # TODO: remove this branch once the gfx1250 bf16 P·V issue is resolved.
+-            if IS_GFX1250:
++            if IS_GFX1250 or (IS_FP4_MX_BLOCK16 and q.dtype != v.dtype):
+                 dot = tl.dot(p, v.to(tl.float32), out_dtype=tl.float32)
+             else:
+                 dot = tl.dot(p.to(v.dtype), v)
+@@ -1670,6 +1900,8 @@ def extend_attention_fwd_unified(
+     score_mod=None,
+     aux_tensors=None,
+     lse=None,
++    k_scale_buffer=None,
++    v_scale_buffer=None,
+ ):
+     """
+     Unified 1-stage extend attention for deterministic inference.
+@@ -1695,7 +1927,12 @@ def extend_attention_fwd_unified(
+                          (None if sliding window not used)
+         xai_temperature_len: XAI temperature length
+     """
+-    Lq, Lv = q.shape[-1], v_buffer.shape[-1]
++    assert (k_scale_buffer is None) == (v_scale_buffer is None), (
++        "k_scale_buffer and v_scale_buffer must either both be provided or both be None"
++    )
++    is_fp4_mx_block16 = k_scale_buffer is not None
++    Lq = q.shape[-1]
++    Lv = v_buffer.shape[-1] * 2 if is_fp4_mx_block16 else v_buffer.shape[-1]
+ 
+     # Get block sizes and configuration
+     BLOCK_DMODEL, BLOCK_DPE, BLOCK_DV, BLOCK_M, BLOCK_N, num_warps = (
+@@ -1736,6 +1973,29 @@ def extend_attention_fwd_unified(
+     v_slot_stride, v_head_stride, v_page_stride, v_tok_stride = _extract_kv_strides(
+         v_buffer, page_size
+     )
++    sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride = (
++        _extract_fp4_mx_scale_strides(k_scale_buffer, kv_head_num, Lq, page_size)
++    )
++    sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride = (
++        _extract_fp4_mx_scale_strides(v_scale_buffer, kv_head_num, Lv, page_size)
++    )
++    fp4_aligned = (
++        is_fp4_mx_block16
++        and _fp4_mx_is_aligned(
++            k_buffer,
++            k_scale_buffer,
++            (k_slot_stride, k_head_stride, k_page_stride, k_tok_stride),
++            (sk_slot_stride, sk_head_stride, sk_page_stride, sk_tok_stride),
++            BLOCK_DMODEL,
++        )
++        and _fp4_mx_is_aligned(
++            v_buffer,
++            v_scale_buffer,
++            (v_slot_stride, v_head_stride, v_page_stride, v_tok_stride),
++            (sv_slot_stride, sv_head_stride, sv_page_stride, sv_tok_stride),
++            BLOCK_DV,
++        )
++    )
+ 
+     aux0, aux0_stride_t, aux0_stride_h, aux0_len = unpack_aux_tensors(
+         score_mod, aux_tensors
+@@ -1793,6 +2053,18 @@ def extend_attention_fwd_unified(
+         stride_lse_bs=lse.stride(0) if lse is not None else 0,
+         stride_lse_h=lse.stride(1) if lse is not None else 0,
+         STORE_LSE=lse is not None,
++        K_Scale_Buffer=k_scale_buffer,
++        V_Scale_Buffer=v_scale_buffer,
++        stride_sk_bs=sk_slot_stride,
++        stride_sk_h=sk_head_stride,
++        stride_sk_page=sk_page_stride,
++        stride_sk_tok=sk_tok_stride,
++        stride_sv_bs=sv_slot_stride,
++        stride_sv_h=sv_head_stride,
++        stride_sv_page=sv_page_stride,
++        stride_sv_tok=sv_tok_stride,
++        IS_FP4_MX_BLOCK16=is_fp4_mx_block16,
++        IS_FP4_ALIGNED=fp4_aligned,
+         num_warps=num_warps,
+         num_stages=num_stages,
+         **extra_kargs,
+diff --git a/python/sglang/srt/layers/attention/triton_backend.py b/python/sglang/srt/layers/attention/triton_backend.py
+index 136e874da3c0..0b9965b1b498 100644
+--- a/python/sglang/srt/layers/attention/triton_backend.py
++++ b/python/sglang/srt/layers/attention/triton_backend.py
+@@ -555,6 +555,8 @@ def _value_widths(self, model_runner: ModelRunner) -> Tuple[int, Tuple[int, ...]
+             # linear-attn specs, so we ask get_v_head_dim() instead of indexing
+             # layer 0, which is not guaranteed to be a full-attention layer.
+             return pool.get_v_head_dim(), ()
++        if hasattr(pool, "get_v_head_dim"):
++            return pool.get_v_head_dim(), ()
+         # Use start_layer instead of 0 to handle pipeline parallelism.
+         # In PP, start_layer may be > 0, so layer 0 isn't in this stage's buffer.
+         return pool.get_value_buffer(pool.start_layer).shape[-1], ()
+@@ -1836,10 +1838,46 @@ def _set_kv_buffer(
+                 layer, loc, k, v, k_scale, v_scale, **kwargs
+             )
+ 
++    @staticmethod
++    def _is_fp4_mx_block16_layer(kv_layer) -> bool:
++        # Inline fp4_mx_block16 Triton path is not yet validated on HIP; fall back
++        # to the plain dequantized KV buffer path on AMD GPUs.
++        if _is_hip:
++            return False
++        view = getattr(kv_layer, "view", None)
++        quant_method = getattr(view, "quant_method", None)
++        return (
++            quant_method is not None
++            and getattr(quant_method, "name", None) == "fp4_mx_block16"
++            and hasattr(view, "get_raw_kv_buffer")
++        )
++
++    def _read_kv_buffers(
++        self, layer: RadixAttention
++    ) -> Tuple[
++        torch.Tensor,
++        torch.Tensor,
++        Optional[torch.Tensor],
++        Optional[torch.Tensor],
++    ]:
++        """Read KV buffers for ``layer``, returning raw packed buffers + scales
++        for ``fp4_mx_block16`` so Triton dequantizes active rows inline instead
++        of dequantizing the entire pool on every step."""
++        kv_layer = self.kv_layers.read(layer.layer_id)
++        if (
++            self._is_fp4_mx_block16_layer(kv_layer)
++            and layer.qk_head_dim % 16 == 0
++            and layer.v_head_dim % 16 == 0
++        ):
++            return kv_layer.raw_kv()
++        return kv_layer.key(), kv_layer.value(), None, None
++
+     def _gfx115_verify_attention(self, q, o, layer, forward_batch) -> bool:
+         """Target-verify attention on gfx115x that reads the cached prefix once for the
+         whole draft block (the block's K/V are already in the cache). Returns whether it
+         ran."""
++        if self._is_fp4_mx_block16_layer(self.kv_layers.layer(layer.layer_id)):
++            return False
+         from sglang.kernels.ops.attention import verify_attention_gfx1151 as va
+ 
+         # the token count qo_indptr is built from
+@@ -1939,9 +1977,27 @@ def forward_extend(
+             window_locs = self._window_write_locs()
+             if window_locs is not None and sub_pool in window_locs:
+                 cache_loc = window_locs[sub_pool]
+-            k_buffer, v_buffer = self.kv_layers.read(layer.layer_id).kv()
+-            k = k_buffer[cache_loc]
+-            v = v_buffer[cache_loc]
++            kv_layer = self.kv_layers.read(layer.layer_id)
++            if self._is_fp4_mx_block16_layer(kv_layer):
++                k_fp4, v_fp4, k_scale_buf, v_scale_buf = kv_layer.raw_kv()
++                quant_method = kv_layer.view.quant_method
++                # Dequantize using FP4MXBlock16KVCacheMethod's plain attention KV dtype
++                # (BF16) rather than q.dtype: quantized FP16 max (65504) dequantizes to
++                # 65536, which is finite in BF16 but overflows to inf in FP16.
++                k = quant_method.dequantize_kv_tensor(
++                    k_fp4[cache_loc],
++                    k_scale_buf[cache_loc],
++                    layer.layer_id,
++                )
++                v = quant_method.dequantize_kv_tensor(
++                    v_fp4[cache_loc],
++                    v_scale_buf[cache_loc],
++                    layer.layer_id,
++                )
++            else:
++                k_buffer, v_buffer = kv_layer.kv()
++                k = k_buffer[cache_loc]
++                v = v_buffer[cache_loc]
+         elif k is None or v is None:
+             raise ValueError("Both k and v should be None or not None")
+         else:
+@@ -2137,6 +2193,7 @@ def forward_extend(
+             verify_fwd is not None
+             and score_mod is None
+             and forward_batch.forward_mode.is_target_verify()
++            and not self._is_fp4_mx_block16_layer(self.kv_layers.layer(layer.layer_id))
+             and verify_fwd(
+                 q.view(-1, layer.tp_q_head_num, layer.qk_head_dim),
+                 # the grouped-head kernel reads the draft rows through their strides
+@@ -2198,14 +2255,27 @@ def forward_extend(
+             )
+             return (o, lse) if return_lse else o
+ 
++        if self.dllm_attention is None:
++            k_buffer, v_buffer, k_scale_buffer, v_scale_buffer = self._read_kv_buffers(
++                layer
++            )
++            fp4_mx_kwargs = {
++                "k_scale_buffer": k_scale_buffer,
++                "v_scale_buffer": v_scale_buffer,
++            }
++        else:
++            k_buffer = self.kv_layers.read(layer.layer_id).key()
++            v_buffer = self.kv_layers.read(layer.layer_id).value()
++            fp4_mx_kwargs = {}
++
+         self._forward_extend_kernel(
+             layer,
+             q.view(-1, layer.tp_q_head_num, layer.qk_head_dim),
+             k.contiguous() if self.dllm_attention is None else k,
+             v.contiguous() if self.dllm_attention is None else v,
+             o.view(-1, layer.tp_q_head_num, layer.v_head_dim),
+-            self.kv_layers.read(layer.layer_id).key(),
+-            self.kv_layers.read(layer.layer_id).value(),
++            k_buffer,
++            v_buffer,
+             self.forward_metadata.qo_indptr,
+             kv_indptr,
+             kv_indices,
+@@ -2226,6 +2296,7 @@ def forward_extend(
+             aux_tensors=aux_tensors,
+             extend_seq_lens_cpu=forward_batch.extend_seq_lens_cpu,
+             bf16_dot=self.draft_bf16_dot,
++            **fp4_mx_kwargs,
+             **({"lse_extend": lse} if lse is not None else {}),
+         )
+         return (o, lse) if return_lse else o
+@@ -2355,8 +2426,9 @@ def _forward_extend_dcp(
+             k_descale = 1.0
+             v_descale = 1.0
+ 
+-        k_buffer = self.kv_layers.read(layer.layer_id).key()
+-        v_buffer = self.kv_layers.read(layer.layer_id).value()
++        k_buffer, v_buffer, k_scale_buffer, v_scale_buffer = self._read_kv_buffers(
++            layer
++        )
+ 
+         current_out = torch.zeros(
+             (total_tokens, local_heads, layer.v_head_dim),
+@@ -2405,6 +2477,8 @@ def _forward_extend_dcp(
+                 xai_temperature_len=layer.xai_temperature_len,
+                 lse_extend=current_lse,
+                 skip_prefix=True,
++                k_scale_buffer=k_scale_buffer,
++                v_scale_buffer=v_scale_buffer,
+             )
+ 
+         if kv_indices.numel() == 0:
+@@ -2450,6 +2524,8 @@ def _forward_extend_dcp(
+             xai_temperature_len=layer.xai_temperature_len,
+             lse_extend=prefix_lse,
+             skip_extend=True,
++            k_scale_buffer=k_scale_buffer,
++            v_scale_buffer=v_scale_buffer,
+         )
+ 
+         prefix_out, prefix_lse = cp_lse_ag_out_rs_mha(
+@@ -2590,11 +2666,14 @@ def _forward_extend_unified(
+             aux_tensors = _hip.unified_window_aux(aux_tensors, sliding_window_size)
+ 
+         # Call unified kernel
++        k_buffer, v_buffer, k_scale_buffer, v_scale_buffer = self._read_kv_buffers(
++            layer
++        )
+         self.extend_attention_fwd_unified(
+             q.view(-1, layer.tp_q_head_num, layer.qk_head_dim),
+             o.view(-1, layer.tp_q_head_num, layer.v_head_dim),
+-            self.kv_layers.read(layer.layer_id).key(),
+-            self.kv_layers.read(layer.layer_id).value(),
++            k_buffer,
++            v_buffer,
+             k_descale,
+             v_descale,
+             self.forward_metadata.qo_indptr,
+@@ -2615,6 +2694,8 @@ def _forward_extend_unified(
+             score_mod=score_mod,
+             aux_tensors=aux_tensors,
+             lse=lse,
++            k_scale_buffer=k_scale_buffer,
++            v_scale_buffer=v_scale_buffer,
+         )
+ 
+         return o
+@@ -2797,10 +2878,13 @@ def forward_decode(
+                 device=q.device,
+             )
+             self.forward_metadata.attn_lse.fill_(-float("inf"))
++            k_buffer, v_buffer, k_scale_buffer, v_scale_buffer = self._read_kv_buffers(
++                layer
++            )
+             self.decode_attention_fwd(
+                 q_for_decode,
+-                self.kv_layers.read(layer.layer_id).key(),
+-                self.kv_layers.read(layer.layer_id).value(),
++                k_buffer,
++                v_buffer,
+                 o_for_decode,
+                 kv_indptr,
+                 kv_indices,
+@@ -2821,6 +2905,8 @@ def forward_decode(
+                 lean_locks=self.forward_metadata.lean_locks,
+                 uneven_batch=self.forward_metadata.uneven_batch,
+                 stop_at_request_splits=self.enable_deterministic,
++                k_scale_buffer=k_scale_buffer,
++                v_scale_buffer=v_scale_buffer,
+             )
+             local_lse = torch.logsumexp(
+                 self.forward_metadata.attn_lse[
+@@ -2850,10 +2936,13 @@ def forward_decode(
+                 max_kv_splits = _hip.decode_split_bound(self, q.shape[0])
+             attn_logits = attn_logits[:, :, :max_kv_splits]
+             attn_lse = attn_lse[:, :, :max_kv_splits]
++        k_buffer, v_buffer, k_scale_buffer, v_scale_buffer = self._read_kv_buffers(
++            layer
++        )
+         self.decode_attention_fwd(
+             q.view(-1, layer.tp_q_head_num, layer.qk_head_dim),
+-            self.kv_layers.read(layer.layer_id).key(),
+-            self.kv_layers.read(layer.layer_id).value(),
++            k_buffer,
++            v_buffer,
+             o.view(-1, layer.tp_q_head_num, layer.v_head_dim),
+             kv_indptr,
+             kv_indices,
+@@ -2881,6 +2970,8 @@ def forward_decode(
+             stop_at_request_splits=self.enable_deterministic,
+             lse_out=lse,
+             gate_sink=gate_sink,
++            k_scale_buffer=k_scale_buffer,
++            v_scale_buffer=v_scale_buffer,
+         )
+         return (o, lse) if return_lse else o
+ 
+diff --git a/python/sglang/srt/mem_cache/kv/routed_cache.py b/python/sglang/srt/mem_cache/kv/routed_cache.py
+index aeaa17cf4442..c8d6b4c5980d 100644
+--- a/python/sglang/srt/mem_cache/kv/routed_cache.py
++++ b/python/sglang/srt/mem_cache/kv/routed_cache.py
+@@ -157,6 +157,8 @@ def get_kv_cache_quant_method(self):
+ 
+     def get_v_head_dim(self):
+         view = self._owner_view
++        if hasattr(view, "get_v_head_dim"):
++            return view.get_v_head_dim()
+         return view.get_value_buffer(view.start_layer).shape[-1]
+ 
+     # -- per-layer reads and writes, through the layer's route --
+diff --git a/python/sglang/srt/mem_cache/kv/router.py b/python/sglang/srt/mem_cache/kv/router.py
+index 940eae0807a9..6475660a973d 100644
+--- a/python/sglang/srt/mem_cache/kv/router.py
++++ b/python/sglang/srt/mem_cache/kv/router.py
+@@ -62,6 +62,9 @@ def kv(self):
+     def kv_scales(self):
+         return self.view.get_kv_scale_buffer(self.view_layer_id)
+ 
++    def raw_kv(self):
++        return self.view.get_raw_kv_buffer(self.view_layer_id)
++
+     def dequant_workspace(self):
+         return self.view.get_dequant_workspace()
+ 
+diff --git a/python/sglang/srt/mem_cache/memory_pool.py b/python/sglang/srt/mem_cache/memory_pool.py
+index df620a11ab81..67e570516b62 100644
+--- a/python/sglang/srt/mem_cache/memory_pool.py
++++ b/python/sglang/srt/mem_cache/memory_pool.py
+@@ -4921,6 +4921,8 @@ def load_cpu_copy(
+             )
+ 
+     def get_v_head_dim(self):
++        if hasattr(self.full_kv_pool, "get_v_head_dim"):
++            return self.full_kv_pool.get_v_head_dim()
+         # Use start_layer to handle pipeline parallelism where layer 0
+         # may not be present in this stage's buffer.
+         return self.full_kv_pool.get_value_buffer(self.full_kv_pool.start_layer).shape[
+@@ -6927,6 +6929,8 @@ def move_kv_cache(self, tgt_loc: torch.Tensor, src_loc: torch.Tensor):
+         )
+ 
+     def get_v_head_dim(self):
++        if hasattr(self.main_pool, "get_v_head_dim"):
++            return self.main_pool.get_v_head_dim()
+         # Use start_layer to handle pipeline parallelism where layer 0
+         # may not be present in this stage's buffer.
+         return self.main_pool.get_value_buffer(self.main_pool.start_layer).shape[-1]
+diff --git a/python/sglang/srt/mem_cache/swa_memory_pool.py b/python/sglang/srt/mem_cache/swa_memory_pool.py
+index 0140a0cf998e..b707cf342428 100644
+--- a/python/sglang/srt/mem_cache/swa_memory_pool.py
++++ b/python/sglang/srt/mem_cache/swa_memory_pool.py
+@@ -275,6 +275,8 @@ def get_v_head_dim(self):
+         # `start_layer`, not 0, so pipeline parallelism (start_layer > 0) works,
+         # and because layer 0 need not be a full-attention layer.
+         lead = self.full_kv_pool if self.full_layer_nums > 0 else self.swa_kv_pool
++        if hasattr(lead, "get_v_head_dim"):
++            return lead.get_v_head_dim()
+         return lead.get_value_buffer(lead.start_layer).shape[-1]
+ 
+     def get_kv_buffer(self, layer_id: int):
+diff --git a/test/registered/attention/test_triton_attention_kernels.py b/test/registered/attention/test_triton_attention_kernels.py
+index 2a6a3b3a4c68..d09711ebdc31 100644
+--- a/test/registered/attention/test_triton_attention_kernels.py
++++ b/test/registered/attention/test_triton_attention_kernels.py
+@@ -22,7 +22,7 @@
+ )
+ from sglang.srt.layers.attention.triton_backend import TritonAttnBackend
+ from sglang.srt.model_executor.forward_mode import ForwardMode
+-from sglang.srt.utils import get_device
++from sglang.srt.utils import get_device, is_hip
+ from sglang.srt.utils.common import temp_set_env
+ from sglang.test.ci.ci_register import register_amd_ci, register_cuda_ci
+ from sglang.test.kernels.extend_attention import redundant_attention
+@@ -1839,6 +1839,629 @@ def test_unified_sliding_window_tree_mask_batched_and_aligned(self):
+                 tol = 3e-2 if dtype == torch.bfloat16 else 4e-3
+                 torch.testing.assert_close(o.float(), expected, atol=tol, rtol=tol)
+ 
++    @unittest.skipIf(
++        is_hip(), "fp4_mx_block16 inline Triton path not yet validated on HIP"
++    )
++    def test_decode_attention_fp4_mx_block16(self):
++        from sglang.srt.layers.quantization.kvfp4_tensor import (
++            FP4MXBlock16KVQuantizeUtil,
++        )
++
++        device = get_device()
++        cases = [
++            # (H_Q, H_KV, D, seq_lens, page_size, dtype)
++            (8, 8, 128, [1, 17, 127, 256], 1, torch.bfloat16),  # MHA, page_size=1
++            (32, 8, 128, [1, 17, 127, 513], 1, torch.bfloat16),  # GQA, page_size=1
++            (32, 8, 128, [15, 33, 128, 257], 16, torch.bfloat16),  # GQA, page_size=16
++            (32, 8, 128, [17, 129, 300], 64, torch.bfloat16),  # GQA, page_size=64
++            (8, 8, 64, [7, 64, 193], 16, torch.bfloat16),  # MHA, D=64, page_size=16
++            (32, 8, 256, [15, 130], 1, torch.bfloat16),  # GQA, D=256
++            (32, 8, 96, [13, 131], 16, torch.bfloat16),  # GQA, non-pow2 D=96
++            (32, 8, 128, [17, 257], 1, torch.float16),  # GQA, FP16
++        ]
++        for H_Q, H_KV, D, seq_lens, page_size, dtype in cases:
++            with self.subTest(
++                H_Q=H_Q,
++                H_KV=H_KV,
++                D=D,
++                seq_lens=seq_lens,
++                page_size=page_size,
++                dtype=dtype,
++            ):
++                B = len(seq_lens)
++                total_tokens = sum(seq_lens)
++                pool_tokens = (
++                    (total_tokens + 64 + page_size - 1) // page_size
++                ) * page_size
++                k_bf16 = torch.randn((pool_tokens, H_KV, D), dtype=dtype, device=device)
++                v_bf16 = torch.randn((pool_tokens, H_KV, D), dtype=dtype, device=device)
++                k_fp4, k_sf = FP4MXBlock16KVQuantizeUtil.batched_quantize(k_bf16)
++                v_fp4, v_sf = FP4MXBlock16KVQuantizeUtil.batched_quantize(v_bf16)
++                k_ref = FP4MXBlock16KVQuantizeUtil.batched_dequantize(
++                    k_fp4, k_sf, dtype=dtype
++                )
++                v_ref = FP4MXBlock16KVQuantizeUtil.batched_dequantize(
++                    v_fp4, v_sf, dtype=dtype
++                )
++
++                q = torch.randn((B, H_Q, D), dtype=dtype, device=device)
++                kv_indptr = torch.zeros(B + 1, dtype=torch.int32, device=device)
++                kv_indptr[1:] = torch.cumsum(
++                    torch.tensor(seq_lens, dtype=torch.int32, device=device), dim=0
++                )
++                # Non-contiguous random slot assignment to exercise indirect gather + page math
++                kv_indices = torch.randperm(
++                    pool_tokens, device=device, dtype=torch.int32
++                )[:total_tokens]
++
++                max_kv_splits = 8
++                num_kv_splits = torch.full(
++                    (B,), max_kv_splits, dtype=torch.int32, device=device
++                )
++                sm_scale = 1.0 / (D**0.5)
++
++                o_fp4 = torch.empty_like(q)
++                attn_logits = torch.empty(
++                    (B, H_Q, max_kv_splits, D), dtype=torch.float32, device=device
++                )
++                attn_lse = torch.empty(
++                    (B, H_Q, max_kv_splits), dtype=torch.float32, device=device
++                )
++                decode_attention_fwd(
++                    q,
++                    k_fp4,
++                    v_fp4,
++                    o_fp4,
++                    kv_indptr,
++                    kv_indices,
++                    attn_logits,
++                    attn_lse,
++                    num_kv_splits,
++                    max_kv_splits,
++                    sm_scale,
++                    1.0,
++                    1.0,
++                    page_size=page_size,
++                    k_scale_buffer=k_sf,
++                    v_scale_buffer=v_sf,
++                )
++
++                o_ref = torch.empty_like(q)
++                decode_attention_fwd(
++                    q,
++                    k_ref,
++                    v_ref,
++                    o_ref,
++                    kv_indptr,
++                    kv_indices,
++                    attn_logits,
++                    attn_lse,
++                    num_kv_splits,
++                    max_kv_splits,
++                    sm_scale,
++                    1.0,
++                    1.0,
++                    page_size=page_size,
++                )
++                # Grouped FP4 decode uses BLOCK_N=64 (vs 32 for BF16), so online-softmax
++                # reduction order can differ by ~1 BF16 ULP (~7.8e-3 rel).
++                atol, rtol = (5e-3, 1e-2) if dtype == torch.bfloat16 else (1e-3, 1e-3)
++                torch.testing.assert_close(o_fp4, o_ref, atol=atol, rtol=rtol)
++
++    @unittest.skipIf(
++        is_hip(), "fp4_mx_block16 inline Triton path not yet validated on HIP"
++    )
++    def test_extend_attention_fp4_mx_block16(self):
++        from sglang.srt.layers.quantization.kvfp4_tensor import (
++            FP4MXBlock16KVQuantizeUtil,
++        )
++
++        device = get_device()
++        cases = [
++            # (H_Q, H_KV, D, prefix_lens, extend_lens, page_size, dtype)
++            (8, 8, 128, [0, 17, 65, 130], [1, 13, 32, 77], 1, torch.bfloat16),
++            (32, 8, 128, [16, 33, 129], [5, 32, 67], 1, torch.bfloat16),
++            (32, 8, 128, [15, 64, 145], [8, 19, 64], 16, torch.bfloat16),
++            (8, 8, 64, [11, 48], [9, 33], 16, torch.bfloat16),
++            (32, 8, 96, [17, 65], [11, 33], 16, torch.bfloat16),
++            (32, 8, 128, [19, 80], [7, 35], 1, torch.float16),
++        ]
++        for H_Q, H_KV, D, prefix_lens, extend_lens, page_size, dtype in cases:
++            with self.subTest(
++                H_Q=H_Q,
++                H_KV=H_KV,
++                D=D,
++                prefix_lens=prefix_lens,
++                extend_lens=extend_lens,
++                page_size=page_size,
++                dtype=dtype,
++            ):
++                B = len(prefix_lens)
++                total_prefix = sum(prefix_lens)
++                total_extend = sum(extend_lens)
++                total_tokens = total_prefix + total_extend
++                pool_tokens = (
++                    (total_tokens + 64 + page_size - 1) // page_size
++                ) * page_size
++
++                k_bf16 = torch.randn((pool_tokens, H_KV, D), dtype=dtype, device=device)
++                v_bf16 = torch.randn((pool_tokens, H_KV, D), dtype=dtype, device=device)
++                k_fp4, k_sf = FP4MXBlock16KVQuantizeUtil.batched_quantize(k_bf16)
++                v_fp4, v_sf = FP4MXBlock16KVQuantizeUtil.batched_quantize(v_bf16)
++                k_ref = FP4MXBlock16KVQuantizeUtil.batched_dequantize(
++                    k_fp4, k_sf, dtype=dtype
++                )
++                v_ref = FP4MXBlock16KVQuantizeUtil.batched_dequantize(
++                    v_fp4, v_sf, dtype=dtype
++                )
++
++                perm = torch.randperm(pool_tokens, device=device, dtype=torch.int32)
++                prefix_kv_indices = perm[:total_prefix]
++                extend_kv_indices = perm[total_prefix:total_tokens]
++
++                prefix_indptr = torch.zeros(B + 1, dtype=torch.int32, device=device)
++                prefix_indptr[1:] = torch.cumsum(
++                    torch.tensor(prefix_lens, dtype=torch.int32, device=device), dim=0
++                )
++                qo_indptr = torch.zeros(B + 1, dtype=torch.int32, device=device)
++                qo_indptr[1:] = torch.cumsum(
++                    torch.tensor(extend_lens, dtype=torch.int32, device=device), dim=0
++                )
++                max_len_extend = max(extend_lens)
++                sm_scale = 1.0 / (D**0.5)
++
++                q_ext = torch.randn((total_extend, H_Q, D), dtype=dtype, device=device)
++                k_ext = k_ref[extend_kv_indices].contiguous()
++                v_ext = v_ref[extend_kv_indices].contiguous()
++
++                # 1) 2-stage extend_attention_fwd (prefix from FP4 pool + dense extend)
++                o_fp4 = torch.empty_like(q_ext)
++                extend_attention_fwd(
++                    q_ext,
++                    k_ext,
++                    v_ext,
++                    o_fp4,
++                    k_fp4,
++                    v_fp4,
++                    qo_indptr,
++                    prefix_indptr,
++                    prefix_kv_indices,
++                    None,
++                    True,
++                    None,
++                    max_len_extend,
++                    1.0,
++                    1.0,
++                    sm_scale=sm_scale,
++                    page_size=page_size,
++                    k_scale_buffer=k_sf,
++                    v_scale_buffer=v_sf,
++                )
++                o_ref = torch.empty_like(q_ext)
++                extend_attention_fwd(
++                    q_ext,
++                    k_ext,
++                    v_ext,
++                    o_ref,
++                    k_ref,
++                    v_ref,
++                    qo_indptr,
++                    prefix_indptr,
++                    prefix_kv_indices,
++                    None,
++                    True,
++                    None,
++                    max_len_extend,
++                    1.0,
++                    1.0,
++                    sm_scale=sm_scale,
++                    page_size=page_size,
++                )
++                torch.testing.assert_close(o_fp4, o_ref, atol=1e-3, rtol=1e-3)
++
++                # 2) Unified 1-stage extend_attention_fwd_unified (both prefix & extend from FP4 pool)
++                extend_seq_lens_t = torch.tensor(
++                    extend_lens, dtype=torch.int32, device=device
++                )
++                unified_indptr, unified_indices, prefix_lens_t = (
++                    build_unified_kv_indices(
++                        prefix_indptr,
++                        prefix_kv_indices,
++                        qo_indptr[:-1],
++                        extend_seq_lens_t,
++                        extend_kv_indices,
++                        B,
++                    )
++                )
++                o_uni_fp4 = torch.empty_like(q_ext)
++                extend_attention_fwd_unified(
++                    q_ext,
++                    o_uni_fp4,
++                    k_fp4,
++                    v_fp4,
++                    1.0,
++                    1.0,
++                    qo_indptr,
++                    unified_indptr,
++                    unified_indices,
++                    prefix_lens_t.to(torch.int32),
++                    max_len_extend,
++                    sm_scale=sm_scale,
++                    is_causal=True,
++                    page_size=page_size,
++                    k_scale_buffer=k_sf,
++                    v_scale_buffer=v_sf,
++                )
++                o_uni_ref = torch.empty_like(q_ext)
++                extend_attention_fwd_unified(
++                    q_ext,
++                    o_uni_ref,
++                    k_ref,
++                    v_ref,
++                    1.0,
++                    1.0,
++                    qo_indptr,
++                    unified_indptr,
++                    unified_indices,
++                    prefix_lens_t.to(torch.int32),
++                    max_len_extend,
++                    sm_scale=sm_scale,
++                    is_causal=True,
++                    page_size=page_size,
++                )
++                torch.testing.assert_close(o_uni_fp4, o_uni_ref, atol=1e-3, rtol=1e-3)
++
++    @unittest.skipIf(
++        is_hip(), "fp4_mx_block16 inline Triton path not yet validated on HIP"
++    )
++    def test_triton_backend_fp4_mx_block16_skips_full_pool_dequant(self):
++        from types import SimpleNamespace
++        from unittest.mock import patch
++
++        from sglang.srt.layers.quantization.fp4_kv_cache_quant_method import (
++            FP4MXBlock16KVCacheMethod,
++        )
++        from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
++
++        device = get_device()
++        dtype = torch.bfloat16
++        H_Q, H_KV, D = 16, 4, 128
++        pool_size = 256
++        quant_method = FP4MXBlock16KVCacheMethod()
++        pool = MHATokenToKVPool(
++            size=pool_size,
++            page_size=1,
++            dtype=dtype,
++            head_num=H_KV,
++            head_dim=D,
++            layer_num=2,
++            device=device,
++            enable_memory_saver=False,
++            quant_method=quant_method,
++        )
++
++        seq_len = 64
++        loc = torch.arange(1, 1 + seq_len, dtype=torch.int64, device=device)
++        cache_k = torch.randn((seq_len, H_KV, D), dtype=dtype, device=device)
++        cache_v = torch.randn((seq_len, H_KV, D), dtype=dtype, device=device)
++        layer = SimpleNamespace(layer_id=0, qk_head_dim=D, v_head_dim=D)
++        pool.set_kv_buffer(layer, loc, cache_k, cache_v)
++
++        # Build reference BF16 pool before locking down full-pool dequant
++        k_ref = pool.get_key_buffer(0)
++        v_ref = pool.get_value_buffer(0)
++
++        backend = object.__new__(TritonAttnBackend)
++        backend.token_to_kv_pool = pool
++
++        def _forbid_full_pool_dequant(*args, **kwargs):
++            raise AssertionError(
++                "Full-pool _get_key_buffer/_get_value_buffer must not be called for fp4_mx_block16"
++            )
++
++        with (
++            patch.object(
++                pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant
++            ),
++            patch.object(
++                pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant
++            ),
++        ):
++            self.assertEqual(pool.get_v_head_dim(), D)
++            k_buf, v_buf, k_sf, v_sf = backend._read_kv_buffers(layer)
++            self.assertEqual(k_buf.dtype, torch.uint8)
++            self.assertEqual(v_buf.dtype, torch.uint8)
++            self.assertEqual(k_buf.shape[-1], D // 2)
++            self.assertIsNotNone(k_sf)
++            self.assertIsNotNone(v_sf)
++
++            q = torch.randn((1, H_Q, D), dtype=dtype, device=device)
++            kv_indptr = torch.tensor([0, seq_len], dtype=torch.int32, device=device)
++            kv_indices = loc.to(torch.int32)
++            num_kv_splits = torch.tensor([4], dtype=torch.int32, device=device)
++            attn_logits = torch.empty(
++                (1, H_Q, 4, D), dtype=torch.float32, device=device
++            )
++            attn_lse = torch.empty((1, H_Q, 4), dtype=torch.float32, device=device)
++            o_fp4 = torch.empty_like(q)
++            decode_attention_fwd(
++                q,
++                k_buf,
++                v_buf,
++                o_fp4,
++                kv_indptr,
++                kv_indices,
++                attn_logits,
++                attn_lse,
++                num_kv_splits,
++                4,
++                1.0 / (D**0.5),
++                1.0,
++                1.0,
++                k_scale_buffer=k_sf,
++                v_scale_buffer=v_sf,
++            )
++
++        o_ref = torch.empty_like(q)
++        decode_attention_fwd(
++            q,
++            k_ref,
++            v_ref,
++            o_ref,
++            kv_indptr,
++            kv_indices,
++            attn_logits,
++            attn_lse,
++            num_kv_splits,
++            4,
++            1.0 / (D**0.5),
++            1.0,
++            1.0,
++        )
++        torch.testing.assert_close(o_fp4, o_ref, atol=5e-3, rtol=1e-2)
++
++    @unittest.skipIf(
++        is_hip(), "fp4_mx_block16 inline Triton path not yet validated on HIP"
++    )
++    def test_fp4_mx_block16_fp16_q_65504_no_overflow(self):
++        """Regression test for FP16-Q with quantized 65504 -> 65536 dequant values.
++
++        FP4MXBlock16KVCacheMethod's plain KV contract is BF16. Finite FP16 max
++        (65504) quantizes to E2M1 code 6 (4.0) with E8M0 scale 141 (2^14=16384),
++        which dequantizes to 65536 — finite in BF16, but +inf in FP16. Inline
++        dequant must stay in BF16 so FP16 queries match BF16-KV FP32 attention
++        without producing NaN (large K) or inf (large V).
++        """
++        from sglang.srt.layers.quantization.kvfp4_tensor import (
++            FP4MXBlock16KVQuantizeUtil,
++        )
++
++        device = get_device()
++        D = 64
++        page_size = 16
++        pool_tokens = 32
++        slots = [29, 2]
++        sm_scale = 1.0 / (D**0.5)
++
++        def _build_sentinel_pool(H_KV, sentinel_kind):
++            k_src = torch.zeros(
++                (pool_tokens, H_KV, D), dtype=torch.float16, device=device
++            )
++            v_src = torch.zeros(
++                (pool_tokens, H_KV, D), dtype=torch.float16, device=device
++            )
++            if sentinel_kind == "large_k":
++                k_src[slots[0], :, 0] = 65504.0
++                v_src[slots[0], :, 0] = 4.0
++            else:
++                v_src[slots[0], :, 0] = 65504.0
++            k_fp4, k_sf = FP4MXBlock16KVQuantizeUtil.batched_quantize(k_src)
++            v_fp4, v_sf = FP4MXBlock16KVQuantizeUtil.batched_quantize(v_src)
++            k_bf16 = FP4MXBlock16KVQuantizeUtil.batched_dequantize(
++                k_fp4, k_sf, dtype=torch.bfloat16
++            )
++            v_bf16 = FP4MXBlock16KVQuantizeUtil.batched_dequantize(
++                v_fp4, v_sf, dtype=torch.bfloat16
++            )
++            if sentinel_kind == "large_k":
++                self.assertEqual(int(k_sf[slots[0], 0].item()), 141)
++                self.assertEqual(int(k_fp4[slots[0], 0, 0].item()) & 0x0F, 6)
++                self.assertEqual(k_bf16[slots[0], 0, 0].float().item(), 65536.0)
++            else:
++                self.assertEqual(int(v_sf[slots[0], 0].item()), 141)
++                self.assertEqual(int(v_fp4[slots[0], 0, 0].item()) & 0x0F, 6)
++                self.assertEqual(v_bf16[slots[0], 0, 0].float().item(), 65536.0)
++            return k_fp4, k_sf, v_fp4, v_sf, k_bf16, v_bf16
++
++        def _fp32_ref(q_fp16, k_bf16_seq, v_bf16_seq):
++            # q_fp16: [1, H_Q, D], k/v_bf16_seq: [2, H_KV, D]
++            group = q_fp16.shape[1] // k_bf16_seq.shape[1]
++            qf = q_fp16.float()
++            kf = k_bf16_seq.float().repeat_interleave(group, dim=1)
++            vf = v_bf16_seq.float().repeat_interleave(group, dim=1)
++            logits = torch.einsum("qhd,khd->hqk", qf, kf) * sm_scale
++            probs = torch.softmax(logits, dim=-1)
++            out = torch.einsum("hqk,khd->qhd", probs, vf)
++            return out.to(torch.float16)
++
++        for sentinel_kind, expected_scalar in (
++            ("large_k", 3.5234375),
++            ("large_v", 32768.0),
++        ):
++            for H_Q, H_KV in ((2, 2), (4, 2)):
++                with self.subTest(
++                    path="decode", sentinel=sentinel_kind, H_Q=H_Q, H_KV=H_KV
++                ):
++                    k_fp4, k_sf, v_fp4, v_sf, k_bf16, v_bf16 = _build_sentinel_pool(
++                        H_KV, sentinel_kind
++                    )
++                    q = torch.zeros((1, H_Q, D), dtype=torch.float16, device=device)
++                    if sentinel_kind == "large_k":
++                        q[:, :, 0] = 2.0**-12
++                    kv_indptr = torch.tensor([0, 2], dtype=torch.int32, device=device)
++                    kv_indices = torch.tensor(slots, dtype=torch.int32, device=device)
++                    num_kv_splits = torch.tensor([1], dtype=torch.int32, device=device)
++                    attn_logits = torch.empty(
++                        (1, H_Q, 1, D), dtype=torch.float32, device=device
++                    )
++                    attn_lse = torch.empty(
++                        (1, H_Q, 1), dtype=torch.float32, device=device
++                    )
++                    o = torch.empty_like(q)
++                    decode_attention_fwd(
++                        q,
++                        k_fp4,
++                        v_fp4,
++                        o,
++                        kv_indptr,
++                        kv_indices,
++                        attn_logits,
++                        attn_lse,
++                        num_kv_splits,
++                        1,
++                        sm_scale,
++                        1.0,
++                        1.0,
++                        page_size=page_size,
++                        k_scale_buffer=k_sf,
++                        v_scale_buffer=v_sf,
++                    )
++                    expected = _fp32_ref(q, k_bf16[slots], v_bf16[slots])
++                    self.assertEqual(expected[0, 0, 0].item(), expected_scalar)
++                    self.assertTrue(torch.isfinite(o).all())
++                    torch.testing.assert_close(o, expected, atol=1e-2, rtol=1e-2)
++
++                with self.subTest(
++                    path="extend_prefix", sentinel=sentinel_kind, H_Q=H_Q, H_KV=H_KV
++                ):
++                    k_fp4, k_sf, v_fp4, v_sf, k_bf16, v_bf16 = _build_sentinel_pool(
++                        H_KV, sentinel_kind
++                    )
++                    q = torch.zeros((1, H_Q, D), dtype=torch.float16, device=device)
++                    if sentinel_kind == "large_k":
++                        q[:, :, 0] = 2.0**-12
++                    k_ext = torch.zeros(
++                        (1, H_KV, D), dtype=torch.float16, device=device
++                    )
++                    v_ext = torch.zeros(
++                        (1, H_KV, D), dtype=torch.float16, device=device
++                    )
++                    qo_indptr = torch.tensor([0, 1], dtype=torch.int32, device=device)
++                    prefix_indptr = torch.tensor(
++                        [0, 1], dtype=torch.int32, device=device
++                    )
++                    prefix_kv_indices = torch.tensor(
++                        [slots[0]], dtype=torch.int32, device=device
++                    )
++                    o = torch.empty_like(q)
++                    extend_attention_fwd(
++                        q,
++                        k_ext,
++                        v_ext,
++                        o,
++                        k_fp4,
++                        v_fp4,
++                        qo_indptr,
++                        prefix_indptr,
++                        prefix_kv_indices,
++                        None,
++                        True,
++                        None,
++                        1,
++                        1.0,
++                        1.0,
++                        sm_scale=sm_scale,
++                        page_size=page_size,
++                        k_scale_buffer=k_sf,
++                        v_scale_buffer=v_sf,
++                    )
++                    expected = _fp32_ref(q, k_bf16[slots], v_bf16[slots])
++                    self.assertTrue(torch.isfinite(o).all())
++                    torch.testing.assert_close(o, expected, atol=1e-2, rtol=1e-2)
++
++                    # Also verify cross-page prefix slots [29, 2] via skip_extend=True
++                    # and unified extend_attention_fwd_unified, plus BF16 k_extend/v_extend
++                    # (target-verify dequantized path).
++                    if H_Q == 4 and H_KV == 2:
++                        o_skip = torch.empty_like(q)
++                        extend_attention_fwd(
++                            q,
++                            k_ext,
++                            v_ext,
++                            o_skip,
++                            k_fp4,
++                            v_fp4,
++                            qo_indptr,
++                            torch.tensor([0, 2], dtype=torch.int32, device=device),
++                            torch.tensor(slots, dtype=torch.int32, device=device),
++                            None,
++                            True,
++                            None,
++                            1,
++                            1.0,
++                            1.0,
++                            sm_scale=sm_scale,
++                            skip_extend=True,
++                            page_size=page_size,
++                            k_scale_buffer=k_sf,
++                            v_scale_buffer=v_sf,
++                        )
++                        self.assertTrue(torch.isfinite(o_skip).all())
++                        torch.testing.assert_close(
++                            o_skip, expected, atol=1e-2, rtol=1e-2
++                        )
++
++                        o_bf16_ext = torch.empty_like(q)
++                        extend_attention_fwd(
++                            q,
++                            k_bf16[slots[0] : slots[0] + 1].contiguous(),
++                            v_bf16[slots[0] : slots[0] + 1].contiguous(),
++                            o_bf16_ext,
++                            k_fp4,
++                            v_fp4,
++                            qo_indptr,
++                            prefix_indptr,
++                            torch.tensor([slots[1]], dtype=torch.int32, device=device),
++                            None,
++                            True,
++                            None,
++                            1,
++                            1.0,
++                            1.0,
++                            sm_scale=sm_scale,
++                            page_size=page_size,
++                            k_scale_buffer=k_sf,
++                            v_scale_buffer=v_sf,
++                        )
++                        self.assertTrue(torch.isfinite(o_bf16_ext).all())
++                        torch.testing.assert_close(
++                            o_bf16_ext, expected, atol=1e-2, rtol=1e-2
++                        )
++
++                        o_uni = torch.empty_like(q)
++                        extend_attention_fwd_unified(
++                            q,
++                            o_uni,
++                            k_fp4,
++                            v_fp4,
++                            1.0,
++                            1.0,
++                            qo_indptr,
++                            torch.tensor([0, 2], dtype=torch.int32, device=device),
++                            torch.tensor(slots, dtype=torch.int32, device=device),
++                            torch.tensor([1], dtype=torch.int32, device=device),
++                            1,
++                            sm_scale=sm_scale,
++                            is_causal=True,
++                            page_size=page_size,
++                            k_scale_buffer=k_sf,
++                            v_scale_buffer=v_sf,
++                        )
++                        self.assertTrue(torch.isfinite(o_uni).all())
++                        torch.testing.assert_close(
++                            o_uni, expected, atol=1e-2, rtol=1e-2
++                        )
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/test/registered/unit/layers/attention/test_triton_fp4_mx_block16_backend.py b/test/registered/unit/layers/attention/test_triton_fp4_mx_block16_backend.py
+new file mode 100644
+index 000000000000..0e9d034bbf9f
+--- /dev/null
++++ b/test/registered/unit/layers/attention/test_triton_fp4_mx_block16_backend.py
+@@ -0,0 +1,679 @@
++from contextlib import nullcontext
++from types import SimpleNamespace
++from unittest.mock import patch
++
++import pytest
++import torch
++
++import sglang.srt.layers.attention.triton_backend as triton_backend_mod
++from sglang.srt.layers.attention.triton_backend import (
++    ForwardMetadata,
++    TritonAttnBackend,
++)
++from sglang.srt.layers.quantization.fp4_kv_cache_quant_method import (
++    FP4MXBlock16KVCacheMethod,
++)
++from sglang.srt.layers.quantization.kvfp4_tensor import FP4MXBlock16KVQuantizeUtil
++from sglang.srt.layers.radix_attention import AttentionType
++from sglang.srt.mem_cache.kv.routed_cache import RoutedKVCache
++from sglang.srt.mem_cache.memory_pool import (
++    HybridLinearKVPool,
++    MHATokenToKVPool,
++    MiniMaxSparseKVPool,
++)
++from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
++from sglang.srt.model_executor.forward_mode import ForwardMode
++from sglang.test.ci.ci_register import register_cpu_ci
++
++register_cpu_ci(est_time=5, suite="base-a-test-cpu")
++
++
++def _forbid_full_pool_dequant(*_args, **_kwargs):
++    raise AssertionError(
++        "Full-pool _get_key_buffer/_get_value_buffer must not be called for fp4_mx_block16"
++    )
++
++
++def _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2):
++    quant_method = FP4MXBlock16KVCacheMethod()
++    return MHATokenToKVPool(
++        size=size,
++        page_size=1,
++        dtype=torch.bfloat16,
++        head_num=head_num,
++        head_dim=head_dim,
++        layer_num=layer_num,
++        device="cpu",
++        enable_memory_saver=False,
++        quant_method=quant_method,
++    )
++
++
++def _make_layer(
++    *,
++    layer_id=0,
++    tp_q_head_num=4,
++    tp_k_head_num=2,
++    qk_head_dim=64,
++    v_head_dim=64,
++):
++    return SimpleNamespace(
++        layer_id=layer_id,
++        tp_q_head_num=tp_q_head_num,
++        tp_k_head_num=tp_k_head_num,
++        qk_head_dim=qk_head_dim,
++        v_head_dim=v_head_dim,
++        scaling=qk_head_dim**-0.5,
++        logit_cap=0.0,
++        logit_capping_method="tanh",
++        sliding_window_size=-1,
++        is_cross_attention=False,
++        attn_type=AttentionType.DECODER,
++        k_scale=None,
++        v_scale=None,
++        k_scale_float=1.0,
++        v_scale_float=1.0,
++        xai_temperature_len=-1,
++        window_anchor_at_start=False,
++        out_dtype=None,
++    )
++
++
++def _make_backend(
++    pool,
++    *,
++    batch_size=2,
++    tp_q_head_num=4,
++    v_head_dim=64,
++    max_kv_splits=4,
++    dcp_size=1,
++    enable_deterministic=False,
++    use_verify_splitkv=False,
++    use_verify_gfx115=False,
++    enable_lean_attention=False,
++):
++    backend = TritonAttnBackend.__new__(TritonAttnBackend)
++    backend.device = torch.device("cpu")
++    backend.token_to_kv_pool = pool
++    backend.page_size = 1
++    backend.use_mla = False
++    backend.use_pdl = False
++    backend.dcp_size = dcp_size
++    backend.enable_deterministic = enable_deterministic
++    backend.allow_bidirectional_attention_in_extend = False
++    backend.enable_lean_attention = enable_lean_attention
++    backend.decode_split_min_tokens = 0
++    backend.max_kv_splits = max_kv_splits
++    backend.dllm_attention = None
++    backend.use_dense_fp8_chunked_prefill = False
++    backend.use_verify_gfx115 = use_verify_gfx115
++    backend.use_verify_shared_kv = False
++    backend.use_verify_splitkv = use_verify_splitkv
++    backend.verify_mla_draft_fwd = None
++    backend.verify_shared_kv_fwd = None
++    backend.verify_splitkv_fwd = None
++    backend.use_sliding_window_kv_pool = False
++    backend.window_write_sub_pools = ()
++    backend.window_lengths = {}
++    backend.is_draft_runner = False
++    backend.is_gfx950_m31_draft = False
++    backend.draft_bf16_dot = False
++    backend.req_to_token_pool = SimpleNamespace(size=16)
++
++    q_heads_buf = tp_q_head_num * dcp_size
++    backend.forward_metadata = ForwardMetadata(
++        attn_logits=torch.zeros(
++            (batch_size, q_heads_buf, max_kv_splits, v_head_dim), dtype=torch.float32
++        ),
++        attn_lse=torch.zeros(
++            (batch_size, q_heads_buf, max_kv_splits), dtype=torch.float32
++        ),
++        max_extend_len=3,
++        num_kv_splits=torch.full((batch_size,), max_kv_splits, dtype=torch.int32),
++        kv_indptr=torch.tensor([0, 2, 5], dtype=torch.int32),
++        kv_indices=torch.tensor([1, 2, 3, 4, 5], dtype=torch.int32),
++        qo_indptr=torch.tensor([0, 2, 3], dtype=torch.int32),
++        custom_mask=None,
++        mask_indptr=None,
++    )
++    return backend
++
++
++def _make_extend_batch(
++    *,
++    batch_size=2,
++    forward_mode=ForwardMode.EXTEND,
++    out_cache_loc=None,
++):
++    if out_cache_loc is None:
++        out_cache_loc = torch.tensor([6, 7, 8], dtype=torch.int64)
++    return SimpleNamespace(
++        batch_size=batch_size,
++        forward_mode=forward_mode,
++        mha_one_shot=False,
++        attn_attend_prefix_cache=False,
++        out_cache_loc=out_cache_loc,
++        extend_seq_lens=torch.tensor([2, 1], dtype=torch.int32),
++        extend_seq_lens_cpu=[2, 1],
++        extend_start_loc=torch.tensor([0, 2], dtype=torch.int32),
++        extend_prefix_lens=torch.tensor([2, 3], dtype=torch.int32),
++        seq_lens=torch.tensor([4, 4], dtype=torch.int64),
++        seq_lens_sum=8,
++        spec_info=None,
++    )
++
++
++def _make_decode_batch(*, batch_size=2):
++    return SimpleNamespace(
++        batch_size=batch_size,
++        forward_mode=ForwardMode.DECODE,
++        out_cache_loc=torch.tensor([6, 7], dtype=torch.int64),
++        seq_lens=torch.tensor([4, 5], dtype=torch.int64),
++        seq_lens_sum=9,
++        spec_info=None,
++    )
++
++
++def test_get_v_head_dim_skips_full_pool_dequant_across_pool_wrappers():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++
++    hybrid = object.__new__(HybridLinearKVPool)
++    hybrid.full_kv_pool = pool
++
++    routed = object.__new__(RoutedKVCache)
++    routed._owner_view = pool
++
++    swa_full = object.__new__(SWAKVPool)
++    swa_full.full_layer_nums = 1
++    swa_full.full_kv_pool = pool
++    swa_full.swa_kv_pool = pool
++
++    swa_only = object.__new__(SWAKVPool)
++    swa_only.full_layer_nums = 0
++    swa_only.full_kv_pool = None
++    swa_only.swa_kv_pool = pool
++
++    sparse = object.__new__(MiniMaxSparseKVPool)
++    sparse.main_pool = pool
++
++    with (
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        assert pool.get_v_head_dim() == 64
++        assert hybrid.get_v_head_dim() == 64
++        assert routed.get_v_head_dim() == 64
++        assert swa_full.get_v_head_dim() == 64
++        assert swa_only.get_v_head_dim() == 64
++        assert sparse.get_v_head_dim() == 64
++
++        # Also exercise TritonAttnBackend._value_widths() on both plain and mambaish paths.
++        backend = TritonAttnBackend.__new__(TritonAttnBackend)
++        backend.runner_ids = SimpleNamespace(window_sub_pools=())
++        backend.use_mla = False
++        backend.sliding_window_size = None
++        model_config = SimpleNamespace(v_head_dim=64, swa_v_head_dim=64)
++
++        with patch.object(triton_backend_mod, "mambaish_config", return_value=None):
++            assert backend._value_widths(
++                SimpleNamespace(model_config=model_config, token_to_kv_pool=pool)
++            ) == (64, ())
++            assert backend._value_widths(
++                SimpleNamespace(model_config=model_config, token_to_kv_pool=routed)
++            ) == (64, ())
++
++        with patch.object(triton_backend_mod, "mambaish_config", return_value=object()):
++            assert backend._value_widths(
++                SimpleNamespace(model_config=model_config, token_to_kv_pool=hybrid)
++            ) == (64, ())
++
++    # Pools without get_v_head_dim (e.g. MLA pools) still fall back to get_value_buffer.
++    mla_like = SimpleNamespace(
++        start_layer=2,
++        get_value_buffer=lambda layer_id: (
++            torch.empty((4, 1, 512)) if layer_id == 2 else None
++        ),
++    )
++    hybrid.full_kv_pool = mla_like
++    routed._owner_view = mla_like
++    swa_full.full_kv_pool = mla_like
++    sparse.main_pool = mla_like
++    assert hybrid.get_v_head_dim() == 512
++    assert routed.get_v_head_dim() == 512
++    assert swa_full.get_v_head_dim() == 512
++    assert sparse.get_v_head_dim() == 512
++
++
++def test_forward_decode_regular_forwards_fp4_scales():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    backend = _make_backend(pool)
++    layer = _make_layer()
++    forward_batch = _make_decode_batch()
++
++    calls = []
++    backend.decode_attention_fwd = lambda *args, **kwargs: calls.append((args, kwargs))
++
++    q = torch.randn((2, 4 * 64), dtype=torch.bfloat16)
++    k = torch.randn((2, 2, 64), dtype=torch.bfloat16)
++    v = torch.randn((2, 2, 64), dtype=torch.bfloat16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        out = backend.forward_decode(q, k, v, layer, forward_batch, save_kv_cache=False)
++
++    assert out.shape == (2, 4 * 64)
++    assert len(calls) == 1
++    args, kwargs = calls[0]
++    assert args[1] is k_raw
++    assert args[2] is v_raw
++    assert kwargs["k_scale_buffer"] is k_sf
++    assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_forward_decode_cuda_graph_capture_forwards_fp4_scales():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    backend = _make_backend(pool, enable_lean_attention=None)
++    layer = _make_layer()
++    forward_batch = _make_decode_batch()
++
++    capture_policy_calls = []
++    backend._lean_capture_policy = lambda *args: (
++        capture_policy_calls.append(args) or True
++    )
++    decode_calls = []
++    backend.decode_attention_fwd = lambda *args, **kwargs: decode_calls.append(
++        (args, kwargs)
++    )
++
++    q = torch.randn((2, 4 * 64), dtype=torch.bfloat16)
++    k = torch.randn((2, 2, 64), dtype=torch.bfloat16)
++    v = torch.randn((2, 2, 64), dtype=torch.bfloat16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch(
++            "sglang.srt.model_executor.runner_utils.capture_mode.get_is_capture_mode",
++            return_value=True,
++        ),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        backend.forward_decode(q, k, v, layer, forward_batch, save_kv_cache=False)
++
++    assert len(capture_policy_calls) == 1
++    assert len(decode_calls) == 1
++    args, kwargs = decode_calls[0]
++    assert args[1] is k_raw
++    assert args[2] is v_raw
++    assert kwargs["k_scale_buffer"] is k_sf
++    assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_forward_decode_dcp_forwards_fp4_scales():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    backend = _make_backend(pool, dcp_size=2)
++    layer = _make_layer(tp_q_head_num=4, tp_k_head_num=2)
++    forward_batch = _make_decode_batch()
++
++    fake_group = SimpleNamespace(
++        rank_in_group=0,
++        world_size=2,
++        all_gather=lambda tensor, dim=1: torch.cat([tensor, tensor], dim=dim),
++    )
++    decode_calls = []
++    backend.decode_attention_fwd = lambda *args, **kwargs: decode_calls.append(
++        (args, kwargs)
++    )
++
++    q = torch.randn((2, 4 * 64), dtype=torch.bfloat16)
++    k = torch.randn((2, 2, 64), dtype=torch.bfloat16)
++    v = torch.randn((2, 2, 64), dtype=torch.bfloat16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(
++            triton_backend_mod,
++            "get_parallel",
++            return_value=SimpleNamespace(dcp_group=fake_group),
++        ),
++        patch.object(
++            triton_backend_mod, "use_symmetric_memory", return_value=nullcontext()
++        ),
++        patch.object(
++            triton_backend_mod,
++            "cp_lse_ag_out_rs_mha",
++            side_effect=lambda o_in, _lse, _grp: o_in[:, : layer.tp_q_head_num, :],
++        ),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        out = backend.forward_decode(q, k, v, layer, forward_batch, save_kv_cache=False)
++
++    assert out.shape == (2, 4 * 64)
++    assert len(decode_calls) == 1
++    args, kwargs = decode_calls[0]
++    assert args[1] is k_raw
++    assert args[2] is v_raw
++    assert kwargs["k_scale_buffer"] is k_sf
++    assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_forward_extend_regular_forwards_fp4_scales():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    backend = _make_backend(pool)
++    layer = _make_layer()
++    forward_batch = _make_extend_batch()
++
++    calls = []
++    backend.extend_attention_fwd = lambda *args, **kwargs: calls.append((args, kwargs))
++
++    q = torch.randn((3, 4 * 64), dtype=torch.bfloat16)
++    k = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++    v = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        out = backend.forward_extend(q, k, v, layer, forward_batch, save_kv_cache=False)
++
++    assert out.shape == (3, 4 * 64)
++    assert len(calls) == 1
++    args, kwargs = calls[0]
++    assert args[4] is k_raw
++    assert args[5] is v_raw
++    assert kwargs["k_scale_buffer"] is k_sf
++    assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_forward_extend_prestored_kv_dequantizes_active_rows_only_without_dtype_override():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    k_raw.copy_(torch.randint(0, 256, k_raw.shape, dtype=torch.uint8))
++    v_raw.copy_(torch.randint(0, 256, v_raw.shape, dtype=torch.uint8))
++    k_sf.fill_(127)
++    v_sf.fill_(128)
++
++    backend = _make_backend(pool)
++    layer = _make_layer()
++    cache_loc = torch.tensor([3, 7, 11], dtype=torch.int64)
++    forward_batch = _make_extend_batch(out_cache_loc=cache_loc)
++
++    dequant_calls = []
++
++    def _spy_dequant(fp4_tensor, scales, layer_id, *extra_args, **extra_kwargs):
++        dequant_calls.append(
++            (fp4_tensor, scales, layer_id, extra_args, dict(extra_kwargs))
++        )
++        return torch.zeros(
++            (fp4_tensor.shape[0], fp4_tensor.shape[1], fp4_tensor.shape[2] * 2),
++            dtype=torch.bfloat16,
++        )
++
++    extend_calls = []
++    backend.extend_attention_fwd = lambda *args, **kwargs: extend_calls.append(
++        (args, kwargs)
++    )
++
++    # Use FP16 Q to ensure the k is None path does NOT pass dtype=q.dtype.
++    q = torch.randn((3, 4 * 64), dtype=torch.float16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(
++            pool.quant_method, "dequantize_kv_tensor", side_effect=_spy_dequant
++        ),
++    ):
++        backend.forward_extend(q, None, None, layer, forward_batch, save_kv_cache=False)
++
++    assert len(dequant_calls) == 2
++    for idx, (expected_fp4, expected_sf) in enumerate(
++        ((k_raw[cache_loc], k_sf[cache_loc]), (v_raw[cache_loc], v_sf[cache_loc]))
++    ):
++        got_fp4, got_sf, got_layer_id, extra_args, extra_kwargs = dequant_calls[idx]
++        assert got_fp4.shape == (3, 2, 32)
++        assert got_sf.shape == (3, 8)
++        assert torch.equal(got_fp4, expected_fp4)
++        assert torch.equal(got_sf, expected_sf)
++        assert got_layer_id == 0
++        assert extra_args == ()
++        assert "dtype" not in extra_kwargs
++
++    assert len(extend_calls) == 1
++    args, kwargs = extend_calls[0]
++    assert args[1].dtype == torch.bfloat16
++    assert args[2].dtype == torch.bfloat16
++    assert args[4] is k_raw
++    assert args[5] is v_raw
++    assert kwargs["k_scale_buffer"] is k_sf
++    assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_forward_extend_cp_dcp_forwards_fp4_scales():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    backend = _make_backend(pool, dcp_size=2)
++    layer = _make_layer(tp_q_head_num=4, tp_k_head_num=2)
++    forward_batch = _make_extend_batch()
++
++    fake_group = SimpleNamespace(
++        rank_in_group=0,
++        world_size=2,
++        all_gather=lambda tensor, dim=1: torch.cat([tensor, tensor], dim=dim),
++    )
++    extend_calls = []
++    backend.extend_attention_fwd = lambda *args, **kwargs: extend_calls.append(
++        (args, kwargs)
++    )
++
++    q = torch.randn((3, 4 * 64), dtype=torch.bfloat16)
++    k = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++    v = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(
++            triton_backend_mod,
++            "get_parallel",
++            return_value=SimpleNamespace(dcp_group=fake_group),
++        ),
++        patch.object(
++            triton_backend_mod,
++            "cp_lse_ag_out_rs_mha",
++            side_effect=lambda o_in, lse_in, _grp, return_lse=False: (
++                o_in[:, : layer.tp_q_head_num, :],
++                lse_in[:, : layer.tp_q_head_num],
++            ),
++        ),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        out = backend.forward_extend(q, k, v, layer, forward_batch, save_kv_cache=False)
++
++    assert out.shape == (3, 4 * 64)
++    assert len(extend_calls) == 2
++    assert extend_calls[0][1]["skip_prefix"] is True
++    assert extend_calls[1][1]["skip_extend"] is True
++    for args, kwargs in extend_calls:
++        assert args[4] is k_raw
++        assert args[5] is v_raw
++        assert kwargs["k_scale_buffer"] is k_sf
++        assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_forward_extend_unified_deterministic_forwards_fp4_scales():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    backend = _make_backend(pool, enable_deterministic=True)
++    layer = _make_layer()
++    forward_batch = _make_extend_batch()
++
++    backend.build_unified_kv_indices = lambda *_args, **_kwargs: (
++        torch.tensor([0, 4, 8], dtype=torch.int32),
++        torch.arange(8, dtype=torch.int32),
++        torch.tensor([2, 3], dtype=torch.int32),
++    )
++    unified_calls = []
++    backend.extend_attention_fwd_unified = lambda *args, **kwargs: unified_calls.append(
++        (args, kwargs)
++    )
++
++    q = torch.randn((3, 4 * 64), dtype=torch.bfloat16)
++    k = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++    v = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        out = backend.forward_extend(q, k, v, layer, forward_batch, save_kv_cache=False)
++
++    assert out.shape == (3, 4 * 64)
++    assert len(unified_calls) == 1
++    args, kwargs = unified_calls[0]
++    assert args[2] is k_raw
++    assert args[3] is v_raw
++    assert kwargs["k_scale_buffer"] is k_sf
++    assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_forward_extend_target_verify_fallback_forwards_fp4_scales():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    k_raw, v_raw, k_sf, v_sf = pool.get_raw_kv_buffer(0)
++    backend = _make_backend(
++        pool,
++        use_verify_splitkv=True,
++        use_verify_gfx115=True,
++    )
++    layer = _make_layer()
++    forward_batch = _make_extend_batch(forward_mode=ForwardMode.TARGET_VERIFY)
++
++    def _forbid_verify(*_args, **_kwargs):
++        raise AssertionError(
++            "verify_splitkv_fwd must be skipped for fp4_mx_block16 layers"
++        )
++
++    backend.verify_splitkv_fwd = _forbid_verify
++    extend_calls = []
++    backend.extend_attention_fwd = lambda *args, **kwargs: extend_calls.append(
++        (args, kwargs)
++    )
++
++    q = torch.randn((3, 4 * 64), dtype=torch.bfloat16)
++    k = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++    v = torch.randn((3, 2, 64), dtype=torch.bfloat16)
++
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(pool, "_get_key_buffer", side_effect=_forbid_full_pool_dequant),
++        patch.object(pool, "_get_value_buffer", side_effect=_forbid_full_pool_dequant),
++    ):
++        out = backend.forward_extend(q, k, v, layer, forward_batch, save_kv_cache=False)
++
++    assert out.shape == (3, 4 * 64)
++    assert len(extend_calls) == 1
++    args, kwargs = extend_calls[0]
++    assert args[4] is k_raw
++    assert args[5] is v_raw
++    assert kwargs["k_scale_buffer"] is k_sf
++    assert kwargs["v_scale_buffer"] is v_sf
++
++
++def test_read_kv_buffers_hip_and_head_dim_fallbacks_and_stub_kv_layer():
++    pool = _make_fp4_pool(size=32, head_num=2, head_dim=64, layer_num=2)
++    backend = _make_backend(pool)
++    layer = _make_layer(qk_head_dim=64, v_head_dim=64)
++
++    k_plain = torch.zeros((33, 2, 64), dtype=torch.bfloat16)
++    v_plain = torch.ones((33, 2, 64), dtype=torch.bfloat16)
++
++    # 1) HIP falls back to plain dequantized KV buffers until validated on AMD.
++    with (
++        patch.object(triton_backend_mod, "_is_hip", True),
++        patch.object(pool, "_get_key_buffer", return_value=k_plain),
++        patch.object(pool, "_get_value_buffer", return_value=v_plain),
++    ):
++        assert not backend._is_fp4_mx_block16_layer(backend.kv_layers.read(0))
++        k_buf, v_buf, k_sf, v_sf = backend._read_kv_buffers(layer)
++        assert k_buf is k_plain
++        assert v_buf is v_plain
++        assert k_sf is None
++        assert v_sf is None
++
++    # 2) Non-multiple-of-16 head dim falls back to plain buffers even on CUDA.
++    odd_layer = _make_layer(qk_head_dim=40, v_head_dim=64)
++    with (
++        patch.object(triton_backend_mod, "_is_hip", False),
++        patch.object(pool, "_get_key_buffer", return_value=k_plain),
++        patch.object(pool, "_get_value_buffer", return_value=v_plain),
++    ):
++        k_buf, v_buf, k_sf, v_sf = backend._read_kv_buffers(odd_layer)
++        assert k_buf is k_plain
++        assert v_buf is v_plain
++        assert k_sf is None
++        assert v_sf is None
++
++    # 3) Minimal test stub kv_layer without .view must return False cleanly.
++    with patch.object(triton_backend_mod, "_is_hip", False):
++        assert not TritonAttnBackend._is_fp4_mx_block16_layer(
++            SimpleNamespace(key=lambda: k_plain, value=lambda: v_plain)
++        )
++
++
++def test_fp4_mx_block16_bf16_dequant_bit_exact_all_codes():
++    """Verify the BF16 bit-level dequant math matches FP4MXBlock16KVQuantizeUtil
++    bit-for-bit across all 16 E2M1 codes x all 256 E8M0 scale codes."""
++    # Pack all 16 nibbles (0..15) as 8 bytes per row, repeated for all 256 scales.
++    nibbles = torch.arange(16, dtype=torch.uint8)
++    packed_row = (nibbles[1::2] << 4) | nibbles[0::2]  # [8]
++    packed_u8 = packed_row.view(1, 1, 8).expand(256, 1, 8).contiguous()
++    scale_u8 = torch.arange(256, dtype=torch.uint8).view(256, 1)
++
++    # Reference path (unwrapped to avoid Inductor compilation on CPU).
++    ref_fn = getattr(
++        FP4MXBlock16KVQuantizeUtil.batched_dequantize,
++        "__wrapped__",
++        FP4MXBlock16KVQuantizeUtil.batched_dequantize,
++    )
++    ref = ref_fn(packed_u8, scale_u8, dtype=torch.bfloat16)
++
++    # Exact BF16 bit-construction formula from _dequant_fp4_mx_block16.
++    lo = packed_u8 & 0x0F
++    hi = packed_u8 >> 4
++    n = torch.stack((lo, hi), dim=-1).reshape(256, 1, 16).to(torch.int32)
++    mag = n & 0x07
++    scale_i32 = scale_u8.to(torch.int32)
++    sign = (n & 0x08) << 12
++    val_bits = (torch.where(mag >= 2, 0x3F00 + (mag << 6), mag * 0x3F00) | sign).to(
++        torch.uint16
++    )
++    val = val_bits.view(torch.bfloat16)
++    scale_bits = torch.where(scale_i32 == 0, 0x0040, scale_i32 << 7).to(torch.uint16)
++    scale = scale_bits.view(torch.bfloat16).unsqueeze(-1)
++    got = val * scale
++
++    # At scale_u8 == 255 (+inf) and mag == 0 (+/-0.0), both paths produce NaN,
++    # whose quiet-NaN bit payload differs between ARM64 (0x7FC0) and x86_64
++    # FP32->BF16 cast (0xFFFF).
++    expected_nan = (scale_i32 == 255).unsqueeze(-1) & (mag == 0)
++    assert torch.equal(torch.isnan(got), expected_nan)
++    assert torch.equal(torch.isnan(ref), expected_nan)
++    assert torch.equal(
++        got.view(torch.uint16)[~expected_nan],
++        ref.view(torch.uint16)[~expected_nan],
++    )
++
++
++if __name__ == "__main__":
++    pytest.main([__file__])
