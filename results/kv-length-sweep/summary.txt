@@ -1,0 +1,79 @@
+Phi-4-mini length sweep. Fully correct = every answer token is the top prediction (greedy would
+reproduce it), out of 64 lookups spread evenly through the context; depth quarters of 16.
+
+Stage a: BF16 alone
+ length  fully | by depth quarter      | pass s peak GiB
+     8k  64/64 | 16 16 16 16           |    0.5     14.8
+    16k  63/64 | 15 16 16 16           |    0.7     14.9
+    32k  59/64 | 14 14 16 15           |    1.5     15.0
+    64k  47/64 | 12 11 11 13           |    3.9     15.2
+    96k  30/64 |  3  6 10 11           |    7.6     15.5
+   128k  10/64 |  2  2  2  4           |   13.0     18.2
+cutoff, the largest length where BF16 gets at least 60 of 64: 131072
+
+Stage b: recall, fully correct of 64
+format                 8k     16k     32k     64k     96k    128k
+bf16                64/64   63/64   59/64   47/64   30/64   10/64
+sg-mx               49/64   37/64    7/64    5/64    3/64    0/64
+sg-mx-56225         52/64   38/64   14/64    6/64    6/64    0/64
+sg-nvfp4            63/64   56/64   33/64   15/64    8/64    4/64
+fp4_e4m3_block16    60/64   54/64   41/64   20/64   11/64    3/64
+k8v4                64/64   60/64   57/64   45/64   25/64   12/64
+
+First length where recall drops below 60 of 64 (lengths up to the cutoff only):
+  bf16              32k
+  sg-mx             8k
+  sg-mx-56225       8k
+  sg-nvfp4          16k
+  fp4_e4m3_block16  16k
+  k8v4              32k
+
+Fully correct by depth quarter at 128k (of 16 each):
+  bf16               2  2  2  4
+  sg-mx              0  0  0  0
+  sg-mx-56225        0  0  0  0
+  sg-nvfp4           1  0  1  2
+  fp4_e4m3_block16   1  0  1  1
+  k8v4               2  3  3  4
+
+Pass time in s and peak GiB per format, recall:
+     8k bf16 0.4 s 14.8 GiB  sg-mx 3.9 s 14.8 GiB  sg-mx-56225 2.7 s 14.8 GiB  sg-nvfp4 0.3 s 14.8 GiB  fp4_e4m3_block16 0.3 s 14.8 GiB  k8v4 0.3 s 14.8 GiB
+    16k bf16 0.7 s 14.9 GiB  sg-mx 3.6 s 14.9 GiB  sg-mx-56225 2.9 s 14.9 GiB  sg-nvfp4 0.6 s 14.9 GiB  fp4_e4m3_block16 0.6 s 14.9 GiB  k8v4 0.6 s 14.9 GiB
+    32k bf16 1.5 s 15.0 GiB  sg-mx 4.4 s 15.0 GiB  sg-mx-56225 3.9 s 15.0 GiB  sg-nvfp4 1.5 s 15.0 GiB  fp4_e4m3_block16 1.5 s 15.0 GiB  k8v4 1.4 s 15.0 GiB
+    64k bf16 3.9 s 15.2 GiB  sg-mx 6.9 s 15.2 GiB  sg-mx-56225 6.3 s 15.2 GiB  sg-nvfp4 4.1 s 15.2 GiB  fp4_e4m3_block16 4.2 s 15.2 GiB  k8v4 4.0 s 15.2 GiB
+    96k bf16 7.6 s 15.5 GiB  sg-mx 10.3 s 15.5 GiB  sg-mx-56225 9.9 s 15.5 GiB  sg-nvfp4 7.9 s 15.5 GiB  fp4_e4m3_block16 8.1 s 15.7 GiB  k8v4 7.8 s 15.5 GiB
+   128k bf16 13.1 s 18.2 GiB  sg-mx 15.4 s 18.2 GiB  sg-mx-56225 14.9 s 18.2 GiB  sg-nvfp4 13.4 s 18.2 GiB  fp4_e4m3_block16 13.6 s 18.5 GiB  k8v4 13.2 s 18.2 GiB
+
+PG19 at 128k, 16 windows from book starts (18 books long enough): NLL per token against bf16, paired by window, in nats; mean and standard error
+     bucket win    tokens bf16 NLL               sg-mx         sg-mx-56225            sg-nvfp4    fp4_e4m3_block16                k8v4
+    0 to 2k  16     32752   2.5103   +0.1077 ±  0.0057   +0.0876 ±  0.0052   +0.0463 ±  0.0034   +0.0468 ±  0.0033   +0.0077 ±  0.0011
+   2k to 8k  16     98304   2.5672   +0.1254 ±  0.0025   +0.1112 ±  0.0022   +0.0584 ±  0.0015   +0.0578 ±  0.0017   +0.0106 ±  0.0007
+  8k to 32k  16    393216   2.5126   +0.2288 ±  0.0054   +0.2154 ±  0.0043   +0.0793 ±  0.0018   +0.0784 ±  0.0019   +0.0218 ±  0.0005
+ 32k to 64k  16    524288   2.5304   +0.3636 ±  0.0246   +0.3104 ±  0.0061   +0.0908 ±  0.0016   +0.0911 ±  0.0014   +0.0330 ±  0.0006
+ 64k to 96k  16    524288   2.5558   +0.2323 ±  0.0157   +0.1993 ±  0.0030   +0.0921 ±  0.0015   +0.0924 ±  0.0014   +0.0232 ±  0.0007
+     96k up  16    524288   2.5373   +0.2733 ±  0.0112   +0.2431 ±  0.0042   +0.0829 ±  0.0014   +0.0828 ±  0.0012   +0.0260 ±  0.0008
+whole window perplexity: bf16 12.636  sg-mx 16.516  sg-mx-56225 15.986  sg-nvfp4 13.754  fp4_e4m3_block16 13.753  k8v4 12.959
+pass time per window and peak: bf16 12.9 s 18.2 GiB  sg-mx 12.6 s 18.2 GiB  sg-mx-56225 12.6 s 18.2 GiB  sg-nvfp4 13.4 s 18.2 GiB  fp4_e4m3_block16 13.7 s 18.5 GiB  k8v4 13.3 s 18.2 GiB
+
+Real keys and values, microsoft/Phi-4-mini-instruct on cuda, 131072 tokens; layers [0, 8, 16, 24, 31]; inputs pg19, recall
+(b) RMS(rounded - original) / RMS(original), mean over the captured layers and inputs
+    format               keys   values | keys by layer (pg19)
+    sg-mx              0.1238   0.1171 | L0 0.1162 L8 0.1277 L16 0.1296 L24 0.1321 L31 0.1117
+    sg-mx-56225        0.1168   0.1124 | L0 0.1122 L8 0.1188 L16 0.1200 L24 0.1217 L31 0.1093
+    sg-nvfp4           0.0941   0.0945 | L0 0.0951 L8 0.0925 L16 0.0930 L24 0.0922 L31 0.0971
+    fp4_e4m3_block16   0.0941   0.0945 | L0 0.0951 L8 0.0925 L16 0.0930 L24 0.0922 L31 0.0971
+    kv4                0.0940   0.0943 | L0 0.0950 L8 0.0923 L16 0.0929 L24 0.0921 L31 0.0969
+    k8v4               0.0265   0.0943 | L0 0.0267 L8 0.0263 L16 0.0263 L24 0.0262 L31 0.0268
+    values by layer:
+    sg-mx            L0 0.1309 L8 0.1167 L16 0.1164 L24 0.1136 L31 0.1072
+    sg-mx-56225      L0 0.1240 L8 0.1120 L16 0.1122 L24 0.1100 L31 0.1053
+    sg-nvfp4         L0 0.0919 L8 0.0938 L16 0.0938 L24 0.0950 L31 0.0968
+    fp4_e4m3_block16 L0 0.0919 L8 0.0938 L16 0.0938 L24 0.0950 L31 0.0968
+    kv4              L0 0.0918 L8 0.0937 L16 0.0936 L24 0.0949 L31 0.0967
+    k8v4             L0 0.0918 L8 0.0937 L16 0.0936 L24 0.0949 L31 0.0967
+    recall: sg-mx k 0.1241 v 0.1172  sg-mx-56225 k 0.1171 v 0.1122  sg-nvfp4 k 0.0943 v 0.0947  fp4_e4m3_block16 k 0.0943 v 0.0947  kv4 k 0.0941 v 0.0945  k8v4 k 0.0265 v 0.0945
+    PR 56225 scale byte one lower than main (exponent below the ceiling), share of blocks:
+    pg19   keys   0.2322 of 41943040 blocks (other changes 0) | L0 0.2189 L8 0.2480 L16 0.2519 L24 0.2571 L31 0.1852
+    pg19   values 0.2377 of 41943040 blocks (other changes 0) | L0 0.2271 L8 0.2496 L16 0.2412 L24 0.2442 L31 0.2262
+    recall keys   0.2371 of 41938560 blocks (other changes 0) | L0 0.2108 L8 0.2622 L16 0.2493 L24 0.2603 L31 0.2027
+    recall values 0.2363 of 41938560 blocks (other changes 0) | L0 0.2554 L8 0.2315 L16 0.2360 L24 0.2231 L31 0.2356

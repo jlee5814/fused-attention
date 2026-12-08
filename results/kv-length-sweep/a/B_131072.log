@@ -1,0 +1,15 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 5605.58it/s]
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (163173 > 131072). Running this sequence through the model will result in indexing errors
+microsoft/Phi-4-mini-instruct on cuda: recall, 13175 records, 131072 tokens, 64 lookups
+  bf16   fully correct 0.156  token accuracy 0.505  mean answer NLL 10.620   13.0 s  peak 18.2 GiB
+         depth 0 to 25%   fully correct 0.125  token accuracy 0.396  NLL 11.346
+         depth 25 to 50%  fully correct 0.125  token accuracy 0.375  NLL 14.918
+         depth 50 to 75%  fully correct 0.125  token accuracy 0.667  NLL 7.693
+         depth 75 to 100% fully correct 0.250  token accuracy 0.583  NLL 8.520
+wrote results/kv-length-sweep/a/B_131072.json
+Exception ignored in: <generator object sdpa_kernel at 0x7863d5ddb4c0>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 149, in sdpa_kernel
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 93, in _sdpa_kernel
+AttributeError: 'NoneType' object has no attribute 'cuda'

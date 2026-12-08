@@ -1,0 +1,14 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 6108.73it/s]
+microsoft/Phi-4-mini-instruct on cuda: recall, 6559 records, 65535 tokens, 64 lookups
+  bf16   fully correct 0.734  token accuracy 0.901  mean answer NLL 1.769    3.9 s  peak 15.2 GiB
+         depth 0 to 25%   fully correct 0.750  token accuracy 0.917  NLL 1.290
+         depth 25 to 50%  fully correct 0.688  token accuracy 0.854  NLL 3.288
+         depth 50 to 75%  fully correct 0.688  token accuracy 0.896  NLL 1.549
+         depth 75 to 100% fully correct 0.812  token accuracy 0.938  NLL 0.950
+wrote results/kv-length-sweep/a/B_65536.json
+Exception ignored in: <generator object sdpa_kernel at 0x7df8a29134c0>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 149, in sdpa_kernel
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 93, in _sdpa_kernel
+AttributeError: 'NoneType' object has no attribute 'cuda'

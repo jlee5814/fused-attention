@@ -1,0 +1,17 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 8937.97it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (132524 > 131072). Running this sequence through the model will result in indexing errors
+microsoft/Phi-4-mini-instruct on cuda: 16 windows of 131072 tokens ({'source': 'pg19', 'repo': 'emozilla/pg19-test', 'revision': 'c5e39bf32e33f9111323aa68d7d9000d22722035', 'books': 100, 'books_long_enough': 18})
+  bf16   perplexity   12.636  (+0.00%)  206.4 s  peak 18.2 GiB  [0 to 2k: 12.309  2k to 8k: 13.029  8k to 32k: 12.337  32k to 64k: 12.558  64k to 96k: 12.881  96k up: 12.646]
+  sg-mx  perplexity   16.516  (+30.71%)  201.1 s  peak 18.2 GiB  [0 to 2k: 13.708  2k to 8k: 14.769  8k to 32k: 15.509  32k to 64k: 18.065  64k to 96k: 16.250  96k up: 16.621]
+  sg-mx-56225 perplexity   15.986  (+26.51%)  202.1 s  peak 18.2 GiB  [0 to 2k: 13.436  2k to 8k: 14.561  8k to 32k: 15.302  32k to 64k: 17.129  64k to 96k: 15.723  96k up: 16.126]
+  sg-nvfp4 perplexity   13.754  (+8.85%)  214.4 s  peak 18.2 GiB  [0 to 2k: 12.893  2k to 8k: 13.813  8k to 32k: 13.355  32k to 64k: 13.752  64k to 96k: 14.124  96k up: 13.739]
+  fp4_e4m3_block16 perplexity   13.753  (+8.84%)  218.6 s  peak 18.5 GiB  [0 to 2k: 12.899  2k to 8k: 13.804  8k to 32k: 13.342  32k to 64k: 13.757  64k to 96k: 14.129  96k up: 13.738]
+  k8v4   perplexity   12.959  (+2.56%)  212.5 s  peak 18.2 GiB  [0 to 2k: 12.405  2k to 8k: 13.168  8k to 32k: 12.609  32k to 64k: 12.980  64k to 96k: 13.183  96k up: 12.980]
+wrote results/kv-length-sweep/b/A_131072.json
+Exception ignored in: <generator object sdpa_kernel at 0x7cdd285cb4c0>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 149, in sdpa_kernel
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 93, in _sdpa_kernel
+AttributeError: 'NoneType' object has no attribute 'cuda'

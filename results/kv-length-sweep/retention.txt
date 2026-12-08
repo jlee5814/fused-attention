@@ -1,0 +1,47 @@
+8k: bf16 fully correct on 64 of 64
+  format                     kept   share  bf16 misses
+  sg-mx                  49 of 64     77%            0
+  sg-mx-56225            52 of 64     81%            0
+  sg-nvfp4               63 of 64     98%            0
+  fp4_e4m3_block16       60 of 64     94%            0
+  k8v4                   64 of 64    100%            0
+
+16k: bf16 fully correct on 63 of 64
+  format                     kept   share  bf16 misses
+  sg-mx                  37 of 63     59%            0
+  sg-mx-56225            38 of 63     60%            0
+  sg-nvfp4               55 of 63     87%            1
+  fp4_e4m3_block16       54 of 63     86%            0
+  k8v4                   60 of 63     95%            0
+
+32k: bf16 fully correct on 59 of 64
+  format                     kept   share  bf16 misses
+  sg-mx                   7 of 59     12%            0
+  sg-mx-56225            14 of 59     24%            0
+  sg-nvfp4               33 of 59     56%            0
+  fp4_e4m3_block16       40 of 59     68%            1
+  k8v4                   57 of 59     97%            0
+
+64k: bf16 fully correct on 47 of 64
+  format                     kept   share  bf16 misses
+  sg-mx                   5 of 47     11%            0
+  sg-mx-56225             3 of 47      6%            3
+  sg-nvfp4               14 of 47     30%            1
+  fp4_e4m3_block16       19 of 47     40%            1
+  k8v4                   42 of 47     89%            3
+
+96k: bf16 fully correct on 30 of 64
+  format                     kept   share  bf16 misses
+  sg-mx                   3 of 30     10%            0
+  sg-mx-56225             6 of 30     20%            0
+  sg-nvfp4                4 of 30     13%            4
+  fp4_e4m3_block16        6 of 30     20%            5
+  k8v4                   21 of 30     70%            4
+
+128k: bf16 fully correct on 10 of 64
+  format                     kept   share  bf16 misses
+  sg-mx                   0 of 10      0%            0
+  sg-mx-56225             0 of 10      0%            0
+  sg-nvfp4                3 of 10     30%            1
+  fp4_e4m3_block16        3 of 10     30%            0
+  k8v4                    8 of 10     80%            4

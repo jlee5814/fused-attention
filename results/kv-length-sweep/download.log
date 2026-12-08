@@ -1,0 +1,8 @@
+Fetching 14 files:   0%|          | 0/14 [00:00<?, ?it/s]Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Fetching 14 files:  36%|███▌      | 5/14 [00:00<00:00, 45.95it/s]Fetching 14 files:  79%|███████▊  | 11/14 [00:00<00:00, 38.46it/s]Fetching 14 files:  93%|█████████▎| 13/14 [00:20<00:00, 38.46it/s]Fetching 14 files: 100%|██████████| 14/14 [00:34<00:00,  3.59s/it]Fetching 14 files: 100%|██████████| 14/14 [00:34<00:00,  2.48s/it]
+/workspace/.cache/huggingface/hub/models--microsoft--Phi-4-mini-instruct/snapshots/cfbefacb99257ffa30c83adab238a50856ac3083
+Generating test split:   0%|          | 0/100 [00:00<?, ? examples/s]Generating test split: 100%|██████████| 100/100 [00:00<00:00, 644.54 examples/s]Generating test split: 100%|██████████| 100/100 [00:00<00:00, 640.28 examples/s]
+Dataset({
+    features: ['short_book_title', 'publication_date', 'url', 'text'],
+    num_rows: 100
+})

@@ -1,0 +1,67 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 7408.34it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (132524 > 131072). Running this sequence through the model will result in indexing errors
+microsoft/Phi-4-mini-instruct on cuda: 32 layers, inputs pg19 131072 tokens, recall 131058 tokens
+  (a) pg19 layer 0 k           numeric 0 bitwise 8176987 signed zero 8176987 other 0 codes 0 scales 0  eager bf16 diff 0
+  (a) pg19 layer 0 v           numeric 0 bitwise 9335420 signed zero 9335420 other 0 codes 0 scales 0  eager bf16 diff 393995
+  (a) pg19 layer 8 k           numeric 0 bitwise 9834053 signed zero 9834053 other 0 codes 0 scales 0  eager bf16 diff 3
+  (a) pg19 layer 8 v           numeric 0 bitwise 7202928 signed zero 7202928 other 0 codes 0 scales 0  eager bf16 diff 48
+  (a) pg19 layer 16 k          numeric 0 bitwise 10655006 signed zero 10655006 other 0 codes 0 scales 0  eager bf16 diff 5
+  (a) pg19 layer 16 v          numeric 0 bitwise 7167435 signed zero 7167435 other 0 codes 0 scales 0  eager bf16 diff 13
+  (a) pg19 layer 24 k          numeric 0 bitwise 10027775 signed zero 10027775 other 0 codes 0 scales 0  eager bf16 diff 0
+  (a) pg19 layer 24 v          numeric 0 bitwise 6650259 signed zero 6650259 other 0 codes 0 scales 0  eager bf16 diff 6
+  (a) pg19 layer 31 k          numeric 0 bitwise 4778461 signed zero 4778461 other 0 codes 0 scales 0  eager bf16 diff 23
+  (a) pg19 layer 31 v          numeric 0 bitwise 4526058 signed zero 4526058 other 0 codes 0 scales 0  eager bf16 diff 6111
+  (a) recall layer 0 k         numeric 0 bitwise 8392936 signed zero 8392936 other 0 codes 0 scales 0  eager bf16 diff 2
+  (a) recall layer 0 v         numeric 0 bitwise 9430399 signed zero 9430399 other 0 codes 0 scales 0  eager bf16 diff 624630
+  (a) recall layer 8 k         numeric 0 bitwise 9887843 signed zero 9887843 other 0 codes 0 scales 0  eager bf16 diff 0
+  (a) recall layer 8 v         numeric 0 bitwise 7153888 signed zero 7153888 other 0 codes 0 scales 0  eager bf16 diff 393
+  (a) recall layer 16 k        numeric 0 bitwise 10794531 signed zero 10794531 other 0 codes 0 scales 0  eager bf16 diff 0
+  (a) recall layer 16 v        numeric 0 bitwise 7157299 signed zero 7157299 other 0 codes 0 scales 0  eager bf16 diff 0
+  (a) recall layer 24 k        numeric 0 bitwise 10541827 signed zero 10541827 other 0 codes 0 scales 0  eager bf16 diff 0
+  (a) recall layer 24 v        numeric 0 bitwise 6674278 signed zero 6674278 other 0 codes 0 scales 0  eager bf16 diff 8
+  (a) recall layer 31 k        numeric 0 bitwise 4815860 signed zero 4815860 other 0 codes 0 scales 0  eager bf16 diff 0
+  (a) recall layer 31 v        numeric 0 bitwise 4126195 signed zero 4126195 other 0 codes 0 scales 0  eager bf16 diff 4945
+microsoft/Phi-4-mini-instruct on cuda, 131072 tokens; layers [0, 8, 16, 24, 31]; inputs pg19, recall
+
+(a) sg_mx_round (compiled, as the harness calls it) against the eager FP32 transcription: PASS
+    20 tensors, 2684211200 elements, 167763200 blocks of 16
+    rounded elements differing numerically 0, max |difference| 0; packed code bytes 0, scale bytes 0; NaN 0
+    rounded elements differing bitwise 157329438: signed zeros 157329438 (information only), other 0; code 0x8 (negative zero) stored 157329438 times
+    SGLang eager on BF16 input differs from the transcription numerically in 1030182 elements and 239601 scale bytes (an eager fallback would show here)
+    dynamo: frames {'total': 11, 'ok': 11}, unique graphs 10, recompiles 9, failed frames 0, graph breaks 0, limit warnings 0
+    cache entries {'batched_quantize': 3, 'batched_dequantize': 2} (limit 8); harness called sg_mx_round 168 times at shapes {'(1, 8, 131072, 128)': 148, '(1, 8, 131058, 128)': 20}
+
+(b) RMS(rounded - original) / RMS(original), mean over the captured layers and inputs
+    format               keys   values | keys by layer (pg19)
+    sg-mx              0.1238   0.1171 | L0 0.1162 L8 0.1277 L16 0.1296 L24 0.1321 L31 0.1117
+    sg-mx-56225        0.1168   0.1124 | L0 0.1122 L8 0.1188 L16 0.1200 L24 0.1217 L31 0.1093
+    sg-nvfp4           0.0941   0.0945 | L0 0.0951 L8 0.0925 L16 0.0930 L24 0.0922 L31 0.0971
+    fp4_e4m3_block16   0.0941   0.0945 | L0 0.0951 L8 0.0925 L16 0.0930 L24 0.0922 L31 0.0971
+    kv4                0.0940   0.0943 | L0 0.0950 L8 0.0923 L16 0.0929 L24 0.0921 L31 0.0969
+    k8v4               0.0265   0.0943 | L0 0.0267 L8 0.0263 L16 0.0263 L24 0.0262 L31 0.0268
+    values by layer:
+    sg-mx            L0 0.1309 L8 0.1167 L16 0.1164 L24 0.1136 L31 0.1072
+    sg-mx-56225      L0 0.1240 L8 0.1120 L16 0.1122 L24 0.1100 L31 0.1053
+    sg-nvfp4         L0 0.0919 L8 0.0938 L16 0.0938 L24 0.0950 L31 0.0968
+    fp4_e4m3_block16 L0 0.0919 L8 0.0938 L16 0.0938 L24 0.0950 L31 0.0968
+    kv4              L0 0.0918 L8 0.0937 L16 0.0936 L24 0.0949 L31 0.0967
+    k8v4             L0 0.0918 L8 0.0937 L16 0.0936 L24 0.0949 L31 0.0967
+    recall: sg-mx k 0.1241 v 0.1172  sg-mx-56225 k 0.1171 v 0.1122  sg-nvfp4 k 0.0943 v 0.0947  fp4_e4m3_block16 k 0.0943 v 0.0947  kv4 k 0.0941 v 0.0945  k8v4 k 0.0265 v 0.0945
+    PR 56225 scale byte one lower than main (exponent below the ceiling), share of blocks:
+    pg19   keys   0.2322 of 41943040 blocks (other changes 0) | L0 0.2189 L8 0.2480 L16 0.2519 L24 0.2571 L31 0.1852
+    pg19   values 0.2377 of 41943040 blocks (other changes 0) | L0 0.2271 L8 0.2496 L16 0.2412 L24 0.2442 L31 0.2262
+    recall keys   0.2371 of 41938560 blocks (other changes 0) | L0 0.2108 L8 0.2622 L16 0.2493 L24 0.2603 L31 0.2027
+    recall values 0.2363 of 41938560 blocks (other changes 0) | L0 0.2554 L8 0.2315 L16 0.2360 L24 0.2231 L31 0.2356
+
+(c) attention output relative L2 against bf16 on the PG19 window, by query position; each layer reads bf16 inputs. Five layers with the largest sg-mx error in the 64k-128k bucket:
+    layer     sg-mx  sg-nvfp4      k8v4   | sg-mx 0-2k 2k-8k 8k-32k 32k-64k 64k-128k
+        4    0.5225    0.3184    0.1491   | 0.3692 0.4275 0.5191 0.6646 0.5225
+        2    0.4580    0.3177    0.1313   | 0.3379 0.3902 0.5388 0.6634 0.4580
+        6    0.4200    0.2827    0.1088   | 0.3221 0.3749 0.4560 0.5096 0.4200
+       17    0.4004    0.1822    0.1128   | 0.2606 0.2945 0.4291 0.4693 0.4004
+        3    0.3961    0.2330    0.1123   | 0.2745 0.2980 0.4445 0.5731 0.3961
+     mean    0.3106    0.1787    0.0923   | 0.2427 0.2619 0.3359 0.3945 0.3106
+    whole layer numbers match the harness probe: max difference 0.00e+00
+wrote results/kv-length-sweep/b/rms/check.json, summary.txt, c_by_layer.txt

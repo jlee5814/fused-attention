@@ -1,0 +1,39 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 3252.45it/s]
+microsoft/Phi-4-mini-instruct on cuda: recall, 3245 records, 32757 tokens, 64 lookups
+  bf16   fully correct 0.922  token accuracy 0.974  mean answer NLL 0.648    1.5 s  peak 15.0 GiB
+         depth 0 to 25%   fully correct 0.875  token accuracy 0.958  NLL 0.882
+         depth 25 to 50%  fully correct 0.875  token accuracy 0.958  NLL 0.748
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.132
+         depth 75 to 100% fully correct 0.938  token accuracy 0.979  NLL 0.830
+  sg-mx  fully correct 0.109  token accuracy 0.422  mean answer NLL 12.302    4.4 s  peak 15.0 GiB
+         depth 0 to 25%   fully correct 0.250  token accuracy 0.625  NLL 9.890
+         depth 25 to 50%  fully correct 0.125  token accuracy 0.583  NLL 9.461
+         depth 50 to 75%  fully correct 0.062  token accuracy 0.312  NLL 13.379
+         depth 75 to 100% fully correct 0.000  token accuracy 0.167  NLL 16.480
+  sg-mx-56225 fully correct 0.219  token accuracy 0.583  mean answer NLL 9.255    3.9 s  peak 15.0 GiB
+         depth 0 to 25%   fully correct 0.375  token accuracy 0.750  NLL 6.105
+         depth 25 to 50%  fully correct 0.188  token accuracy 0.542  NLL 8.553
+         depth 50 to 75%  fully correct 0.250  token accuracy 0.646  NLL 8.896
+         depth 75 to 100% fully correct 0.062  token accuracy 0.396  NLL 13.465
+  sg-nvfp4 fully correct 0.516  token accuracy 0.792  mean answer NLL 3.673    1.5 s  peak 15.0 GiB
+         depth 0 to 25%   fully correct 0.438  token accuracy 0.771  NLL 4.659
+         depth 25 to 50%  fully correct 0.562  token accuracy 0.833  NLL 2.957
+         depth 50 to 75%  fully correct 0.625  token accuracy 0.854  NLL 2.753
+         depth 75 to 100% fully correct 0.438  token accuracy 0.708  NLL 4.323
+  fp4_e4m3_block16 fully correct 0.641  token accuracy 0.859  mean answer NLL 2.912    1.5 s  peak 15.0 GiB
+         depth 0 to 25%   fully correct 0.562  token accuracy 0.833  NLL 3.898
+         depth 25 to 50%  fully correct 0.812  token accuracy 0.938  NLL 1.367
+         depth 50 to 75%  fully correct 0.688  token accuracy 0.896  NLL 1.648
+         depth 75 to 100% fully correct 0.500  token accuracy 0.771  NLL 4.735
+  k8v4   fully correct 0.891  token accuracy 0.958  mean answer NLL 0.917    1.4 s  peak 15.0 GiB
+         depth 0 to 25%   fully correct 0.875  token accuracy 0.958  NLL 1.118
+         depth 25 to 50%  fully correct 0.875  token accuracy 0.958  NLL 1.020
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.179
+         depth 75 to 100% fully correct 0.812  token accuracy 0.917  NLL 1.351
+wrote results/kv-length-sweep/b/B_32768.json
+Exception ignored in: <generator object sdpa_kernel at 0x76e808b174c0>
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 149, in sdpa_kernel
+  File "/usr/local/lib/python3.12/dist-packages/torch/nn/attention/__init__.py", line 93, in _sdpa_kernel
+AttributeError: 'NoneType' object has no attribute 'cuda'
