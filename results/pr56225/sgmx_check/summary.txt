@@ -1,0 +1,39 @@
+Qwen/Qwen3-4B on cuda, 32768 tokens; layers [0, 9, 18, 27, 35]; inputs pg19, recall
+
+(a) sg_mx_round (compiled, as the harness calls it) against the eager FP32 transcription: PASS
+    20 tensors, 670996480 elements, 41937280 blocks of 16
+    rounded elements differing numerically 0, max |difference| 0; packed code bytes 0, scale bytes 0; NaN 0
+    rounded elements differing bitwise 58450241: signed zeros 58450241 (information only), other 0; code 0x8 (negative zero) stored 58450241 times
+    SGLang eager on BF16 input differs from the transcription numerically in 268793 elements and 63666 scale bytes (an eager fallback would show here)
+    dynamo: frames {'total': 9, 'ok': 9}, unique graphs 8, recompiles 7, failed frames 0, graph breaks 0, limit warnings 0
+    cache entries {'batched_quantize': 2, 'batched_dequantize': 2} (limit 8); harness called sg_mx_round 184 times at shapes {'(1, 8, 32768, 128)': 164, '(1, 8, 32759, 128)': 20}
+
+(b) RMS(rounded - original) / RMS(original), mean over the captured layers and inputs
+    format          keys   values | keys by layer (pg19)
+    sg-mx         0.1242   0.1201 | L0 0.1071 L9 0.1218 L18 0.1210 L27 0.1265 L35 0.1416
+    sg-mx-56225   0.1180   0.1144 | L0 0.1060 L9 0.1160 L18 0.1148 L27 0.1178 L35 0.1289
+    sg-nvfp4      0.0830   0.0938 | L0 0.0467 L9 0.0928 L18 0.0924 L27 0.0919 L35 0.0938
+    kv4           0.0828   0.0937 | L0 0.0467 L9 0.0926 L18 0.0923 L27 0.0918 L35 0.0936
+    k8v4          0.0264   0.0937 | L0 0.0250 L9 0.0267 L18 0.0266 L27 0.0265 L35 0.0257
+    values by layer:
+    sg-mx       L0 0.1264 L9 0.1153 L18 0.1185 L27 0.1155 L35 0.1158
+    sg-mx-56225 L0 0.1200 L9 0.1109 L18 0.1134 L27 0.1112 L35 0.1114
+    sg-nvfp4    L0 0.0948 L9 0.0944 L18 0.0930 L27 0.0941 L35 0.0940
+    kv4         L0 0.0947 L9 0.0943 L18 0.0929 L27 0.0940 L35 0.0939
+    k8v4        L0 0.0947 L9 0.0943 L18 0.0929 L27 0.0940 L35 0.0939
+    recall: sg-mx k 0.1248 v 0.1219  sg-mx-56225 k 0.1192 v 0.1154  sg-nvfp4 k 0.0824 v 0.0935  kv4 k 0.0823 v 0.0934  k8v4 k 0.0266 v 0.0934
+    PR 56225 scale byte one lower than main (exponent below the ceiling), share of blocks:
+    pg19   keys   0.2481 of 10485760 blocks (other changes 0) | L0 0.2254 L9 0.2519 L18 0.2436 L27 0.2468 L35 0.2729
+    pg19   values 0.2395 of 10485760 blocks (other changes 0) | L0 0.2399 L9 0.2390 L18 0.2452 L27 0.2362 L35 0.2370
+    recall keys   0.2361 of 10482880 blocks (other changes 0) | L0 0.2197 L9 0.2417 L18 0.2359 L27 0.2446 L35 0.2384
+    recall values 0.2465 of 10482880 blocks (other changes 0) | L0 0.2704 L9 0.2402 L18 0.2349 L27 0.2358 L35 0.2513
+
+(c) attention output relative L2 against bf16 on the PG19 window, by query position; each layer reads bf16 inputs. Five layers with the largest sg-mx error in the 8k-32k bucket:
+    layer     sg-mx  sg-nvfp4      k8v4   | sg-mx 0-2k 2k-8k 8k-32k
+        4    0.8224    0.5310    0.1945   | 0.4760 0.5598 0.8224
+        8    0.8067    0.3080    0.2161   | 0.3891 0.4390 0.8067
+        0    0.7465    0.2925    0.1886   | 0.2438 0.2958 0.7465
+        5    0.7140    0.2778    0.1718   | 0.3053 0.3638 0.7140
+       10    0.6782    0.2851    0.1830   | 0.3305 0.5259 0.6782
+     mean    0.4252    0.2076    0.1187   | 0.3149 0.3386 0.4252
+    whole layer numbers match the harness probe: max difference 0.00e+00

@@ -1,0 +1,46 @@
+SGLang PR 56225 (fp4_mx_block16: choose per-block scale minimizing round-trip error)
+before: sg-mx / fp4_mx_block16 at SGLang main; after: sg-mx-56225 / main + PR 56225
+
+1. SGLang server exact recall, Qwen/Qwen3-4B, triton backend; fully correct of 32, by depth quarter
+   kv-cache-dtype   tree                                             8192              32768
+   bf16             main + 55549, recorded             32/32 (8 8 8 8) 32/32 (8 8 8 8)
+   fp8_e4m3         main + 55549, recorded             32/32 (8 8 8 8) 29/32 (8 6 7 8)
+   fp4_mx_block16   main + 55549, recorded (before)    32/32 (8 8 8 8) 10/32 (3 1 2 4)
+   fp4_mx_block16   main + 55549, this pod (before)    32/32 (8 8 8 8) 10/32 (3 1 2 4)
+   fp4_mx_block16   main + 55549 + 56225 (after)       32/32 (8 8 8 8) 12/32 (4 1 3 4)
+   after, 32768, first wrong answers: 64434469->'64434432\nk67', 82873634->'32109303\nk50', 67357052->'00000000\nk00'
+
+2. Harness exact recall, Qwen/Qwen3-4B: fully correct of 32 lookups (by depth quarter), mean answer NLL
+   format                             8192                      32768
+   bf16         32/32 (    8 8 8 8)  0.000 32/32 (    8 8 8 8)  0.001
+   sg-mx        32/32 (    8 8 8 8)  0.007  0/32 (    0 0 0 0) 18.715
+   sg-mx-56225  32/32 (    8 8 8 8)  0.011  0/32 (    0 0 0 0) 19.357
+   sg-nvfp4     32/32 (    8 8 8 8)  0.001 31/32 (    7 8 8 8)  0.168
+   k8v4         32/32 (    8 8 8 8)  0.000 32/32 (    8 8 8 8)  0.001
+
+3. Loss by position, Qwen/Qwen3-4B on PG19 at 32768, 16 windows: NLL per token minus bf16, paired by window, mean ± standard error (nats); positive loses
+        bucket win bf16 NLL          sg-mx - bf16    sg-mx-56225 - bf16       sg-nvfp4 - bf16           k8v4 - bf16   sg-mx-56225 - sg-mx
+       0 to 2k  16   2.8514    +0.0792 ±   0.0052    +0.0650 ±   0.0045    +0.0395 ±   0.0034    -0.0089 ±   0.0017    -0.0142 ±   0.0043
+      2k to 8k  16   2.8784    +0.0998 ±   0.0038    +0.0848 ±   0.0032    +0.0446 ±   0.0022    -0.0086 ±   0.0007    -0.0151 ±   0.0027
+     8k to 32k  16   2.8195    +0.3817 ±   0.0092    +0.3533 ±   0.0097    +0.0581 ±   0.0030    -0.0044 ±   0.0010    -0.0284 ±   0.0020
+   whole window perplexity: bf16 16.989  sg-mx 23.161  sg-mx-56225 22.589  sg-nvfp4 17.939  k8v4 16.896
+
+4. Real K and V, Qwen/Qwen3-4B at 32768 tokens, layers [0, 9, 18, 27, 35]: RMS(rounded - original) / RMS(original)
+   format          pg19 keys  pg19 values  recall keys recall values
+   sg-mx              0.1236       0.1183       0.1248       0.1219
+   sg-mx-56225        0.1167       0.1134       0.1192       0.1154
+   sg-nvfp4           0.0835       0.0941       0.0824       0.0935
+   kv4                0.0834       0.0939       0.0823       0.0934
+   k8v4               0.0261       0.0939       0.0266       0.0934
+   PR 56225 picks the exponent below the ceiling on this share of blocks (other changes):
+   pg19   keys   0.2481 of 10485760 (0) | L0 0.225 L9 0.252 L18 0.244 L27 0.247 L35 0.273
+   pg19   values 0.2395 of 10485760 (0) | L0 0.240 L9 0.239 L18 0.245 L27 0.236 L35 0.237
+   recall keys   0.2361 of 10482880 (0) | L0 0.220 L9 0.242 L18 0.236 L27 0.245 L35 0.238
+   recall values 0.2465 of 10482880 (0) | L0 0.270 L9 0.240 L18 0.235 L27 0.236 L35 0.251
+   keys by layer, pg19:
+   sg-mx        L0 0.1071 L9 0.1218 L18 0.1210 L27 0.1265 L35 0.1416
+   sg-mx-56225  L0 0.1060 L9 0.1160 L18 0.1148 L27 0.1178 L35 0.1289
+   sg-nvfp4     L0 0.0467 L9 0.0928 L18 0.0924 L27 0.0919 L35 0.0938
+   kv4          L0 0.0467 L9 0.0926 L18 0.0923 L27 0.0918 L35 0.0936
+   k8v4         L0 0.0250 L9 0.0267 L18 0.0266 L27 0.0265 L35 0.0257
+

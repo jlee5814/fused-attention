@@ -1,0 +1,29 @@
+Tue Dec  8 13:26:19 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 595.112.07             Driver Version: 595.112.07     CUDA Version: 13.2     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA H100 80GB HBM3          On  |   00000000:BB:00.0 Off |                    0 |
+| N/A   28C    P0             69W /  700W |       0MiB /  81559MiB |      0%      Default |
+|                                         |                        |             Disabled |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+torch 2.8.0+cu129 cuda 12.9 NVIDIA H100 80GB HBM3
+transformers 5.25.0 datasets 5.2.0
+triton 3.4.0
+git unavailable
+320ac82a936180b5cd5a48e89e477f0425345e82e582de6c17ecb96aa55ca060  quality/kv_quality.py
+fa1770be2041055c7c92052e80bd6b58f55fdbeb85024c0bc1f175bf349821a5  quality/sg_formats.py
+e98b485f3fe92340599f60059d77b0d2bd7b42545a6851b15ec4333aca49c108  quality/sglang_ref/kvfp4_tensor.py
+c38b6ae400971b14f9211ff563cda351c0bd34472b14d339c8c607ac83f63aed  quality/sglang_ref/kvfp4_tensor_pr56225.py
+b13dece02d754af1621d5700fc6a3d7a28c495e04152474202fa4922095f1e22  tools/pod_sgmx_check.py

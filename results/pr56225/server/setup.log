@@ -1,0 +1,76 @@
+index, name, memory.total [MiB]
+0, NVIDIA H100 80GB HBM3, 81559 MiB
+Preparing worktree (detached HEAD 214cdae)
+Updating files:  66% (9096/13592)Updating files:  67% (9107/13592)Updating files:  68% (9243/13592)Updating files:  69% (9379/13592)Updating files:  70% (9515/13592)Updating files:  71% (9651/13592)Updating files:  72% (9787/13592)Updating files:  73% (9923/13592)Updating files:  74% (10059/13592)Updating files:  75% (10194/13592)Updating files:  76% (10330/13592)Updating files:  77% (10466/13592)Updating files:  78% (10602/13592)Updating files:  79% (10738/13592)Updating files:  80% (10874/13592)Updating files:  81% (11010/13592)Updating files:  82% (11146/13592)Updating files:  83% (11282/13592)Updating files:  84% (11418/13592)Updating files:  85% (11554/13592)Updating files:  86% (11690/13592)Updating files:  87% (11826/13592)Updating files:  88% (11961/13592)Updating files:  89% (12097/13592)Updating files:  90% (12233/13592)Updating files:  91% (12369/13592)Updating files:  92% (12505/13592)Updating files:  93% (12641/13592)Updating files:  94% (12777/13592)Updating files:  95% (12913/13592)Updating files:  96% (13049/13592)Updating files:  97% (13185/13592)Updating files:  98% (13321/13592)Updating files:  99% (13457/13592)Updating files: 100% (13592/13592)Updating files: 100% (13592/13592), done.
+HEAD is now at 214cdae [Doc] [NPU] cookbook: add Qwen3.5 dense Atlas A3 recipes (#56161)
+tree: pr56 (8 changed files)
+info: downloading installer
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 3 components
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+Using CPython 3.12.3 interpreter at: /usr/local/bin/python3
+Creating virtual environment at: venv
+Activate with: source venv/bin/activate
+installing sglang from source (compiles Rust extensions; several minutes)
+ + yarl==1.25.1
+ + z3-solver==4.15.4.0
+ + zstandard==0.26.0
+import ok: /workspace/sgr/sg/python/sglang/__init__.py
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Fetching 10 files: 100%|██████████| 10/10 [00:00<00:00, 1377.53it/s]
+/workspace/.cache/huggingface/hub/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c
+date: 2026-12-08T13:43:01Z
+repo: git unavailable
+prompts: 810048c469d64f6e0d6224916397d3660af65ecb18e2dbe8877462079a0a69f2 results/sglang-recall/prompts/qwen3_4b_32768.json;0977075386e858318352e04bc8efd795d0fae82959ecf36f5c91e7c9f8fe03cb results/sglang-recall/prompts/qwen3_4b_8192.json
+sglang main: 214cdae83982fe33e402600694b26685a360bb21
+PR 55549 head: f0614b171d22b72ebb81097f268729b22714e2f3, diff sha256 6ad01047b3d513fbff6549e67cc1ea55b69bb69c365ac775d97379459688aa45 (python files only)
+PR 56225 head: 28124eba46d6aa97fbd430c08f3cb56cc1277489, diff sha256 d1d7bd0b2772dac7b2649bd01648fc0aed44ca8958209b3c7e5fb93ff06962e3 (python files only)
+gpus: NVIDIA H100 80GB HBM3, 81559 MiB, 595.112.07
+torch: 2.14.1+cu130 13.0  triton: 3.8.0
+sglang: 0.0.0.dev1+g214cdae83  sgl_kernel: 0.4.11
+model: Qwen/Qwen3-4B
+setup: 710 s (total 1029 s)
