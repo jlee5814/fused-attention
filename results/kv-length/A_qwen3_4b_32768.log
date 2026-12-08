@@ -1,0 +1,8 @@
+Loading weights:   0%|          | 0/398 [00:00<?, ?it/s]Loading weights: 100%|██████████| 398/398 [00:00<00:00, 8208.23it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (136936 > 131072). Running this sequence through the model will result in indexing errors
+Qwen/Qwen3-4B on cuda: 16 windows of 32768 tokens ({'source': 'pg19', 'repo': 'emozilla/pg19-test', 'revision': 'c5e39bf32e33f9111323aa68d7d9000d22722035', 'books': 100, 'books_long_enough': 77})
+  bf16   perplexity   16.989  (+0.00%)   26.8 s  [0 to 2k: 17.312  2k to 8k: 17.785  8k to 32k: 16.769]
+  kv4    perplexity   17.865  (+5.16%)   31.3 s  [0 to 2k: 17.923  2k to 8k: 18.495  8k to 32k: 17.706]
+  k8v4   perplexity   16.896  (-0.55%)   30.2 s  [0 to 2k: 17.159  2k to 8k: 17.633  8k to 32k: 16.695]
+wrote results/kv-length/A_qwen3_4b_32768.json

@@ -1,0 +1,13 @@
+Fetching 7 files:   0%|          | 0/7 [00:00<?, ?it/s]Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Fetching 7 files:  14%|█▍        | 1/7 [00:00<00:01,  4.27it/s]Your IP address has downloaded a large amount without being logged in over the last 30 days. To protect our platform health, once it reaches the max quota for anonymous downloads, downloads will be throttled or blocked. Log in to use your account's own allowance.
+Fetching 7 files:  86%|████████▌ | 6/7 [00:02<00:00,  2.40it/s]Fetching 7 files: 100%|██████████| 7/7 [00:04<00:00,  1.53it/s]Fetching 7 files: 100%|██████████| 7/7 [00:04<00:00,  1.73it/s]
+/root/hf/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Fetching 10 files:  20%|██        | 2/10 [00:00<00:00,  8.89it/s]Fetching 10 files:  70%|███████   | 7/10 [00:00<00:00, 14.28it/s]Fetching 10 files:  90%|█████████ | 9/10 [00:04<00:00,  1.42it/s]Fetching 10 files: 100%|██████████| 10/10 [00:05<00:00,  1.40it/s]Fetching 10 files: 100%|██████████| 10/10 [00:05<00:00,  1.81it/s]
+/root/hf/hub/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c
+Fetching 11 files:   0%|          | 0/11 [00:00<?, ?it/s]Fetching 11 files:   9%|▉         | 1/11 [00:00<00:02,  4.57it/s]Fetching 11 files:  64%|██████▎   | 7/11 [00:00<00:00, 17.17it/s]Fetching 11 files:  82%|████████▏ | 9/11 [00:02<00:00,  3.12it/s]Fetching 11 files:  91%|█████████ | 10/11 [00:03<00:00,  1.94it/s]Fetching 11 files: 100%|██████████| 11/11 [00:05<00:00,  1.18it/s]Fetching 11 files: 100%|██████████| 11/11 [00:05<00:00,  1.86it/s]
+/root/hf/hub/models--microsoft--Phi-4-mini-instruct/snapshots/cfbefacb99257ffa30c83adab238a50856ac3083
+Generating test split:   0%|          | 0/100 [00:00<?, ? examples/s]Generating test split: 100%|██████████| 100/100 [00:00<00:00, 627.63 examples/s]Generating test split: 100%|██████████| 100/100 [00:00<00:00, 623.51 examples/s]
+Dataset({
+    features: ['short_book_title', 'publication_date', 'url', 'text'],
+    num_rows: 100
+})

@@ -1,0 +1,19 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights:   0%|          | 0/398 [00:00<?, ?it/s]Loading weights: 100%|██████████| 398/398 [00:00<00:00, 10900.34it/s]
+Qwen/Qwen3-4B on cuda: recall, 471 records, 8186 tokens, 32 lookups
+  bf16   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.000    0.5 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.001
+  kv4    fully correct 1.000  token accuracy 1.000  mean answer NLL 0.000    0.4 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.001
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.001
+  k8v4   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.000    0.3 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.001
+wrote results/kv-length/B_qwen3_4b_8192.json

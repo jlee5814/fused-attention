@@ -1,0 +1,20 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 11550.78it/s]
+microsoft/Phi-4-mini-instruct on cuda: recall, 794 records, 8188 tokens, 32 lookups
+  bf16   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.045    0.5 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.013
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.032
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.088
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.045
+  kv4    fully correct 0.938  token accuracy 0.979  mean answer NLL 0.350    0.3 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.396
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.043
+         depth 50 to 75%  fully correct 0.750  token accuracy 0.917  NLL 0.928
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.034
+  k8v4   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.034    0.3 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.015
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.043
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.066
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.010
+wrote results/kv-length/B_phi4_mini_8192.json
