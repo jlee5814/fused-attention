@@ -6,9 +6,14 @@ python/sglang/srt/layers/quantization/kvfp4_tensor.py at SGLang 063b1e1
 When SGLang is not installed, a stub module supplies get_platform from the
 device's compute capability, and the copied file is loaded unchanged.
 
-    sg_nvfp4_round   NVFP4KVQuantizeUtil.quantize then dequantize, global scale 1.0
-                     (what SGLang uses when the checkpoint has no k_scale or v_scale)
-    sg_mx_round      FP4MXBlock16KVQuantizeUtil.batched_quantize then batched_dequantize
+    sg_nvfp4_round   SGLang's NVFP4 recipe at global scale 1.0 (what SGLang uses when the
+                     checkpoint has no k_scale or v_scale): nvfp4_port_quantize, then
+                     nvfp4_dequantize. Runs on any device; no FlashInfer, no platform check.
+    sg_mx_round      FP4MXBlock16KVQuantizeUtil.batched_quantize then batched_dequantize,
+                     called through SGLang's @torch.compile, so the scale exponent comes from
+                     FP32 intermediates (compiled BF16 input equals eager FP32 input exactly;
+                     eager BF16 rounds amax / 6 and its log2 to BF16 and picks a smaller
+                     exponent for about 0.7% of blocks)
     nvfp4_port_round a PyTorch port of the quantize kernel SGLang's NVFP4 path calls,
                      then SGLang's own NVFP4KVQuantizeUtil.dequantize (its SM90 PyTorch path)
 
@@ -22,8 +27,13 @@ nvfp4_kv_quantize kernel SGLang calls on SM100 and SM120:
     scale = sf != 0 ? rcp(sf * global_scale) : 0
     code  = e2m1_rn_satfinite(x * scale)
 
-rcp.approx.ftz is replaced by an exact reciprocal (within 1 ulp; the kernel's
-result is not bit checked here because no SM100 GPU was available).
+SGLang's own copy of this arithmetic is quantize_block in
+python/sglang/kernels/jit/csrc/minimax/nvfp4_store_kv_index.cuh (SGLang 354bb54a12).
+rcp.approx.ftz is replaced by an exact reciprocal. SGLang measured the cost of that
+substitution (nvfp4_store_kv_index.cuh, rcp_approx): the reciprocal's ~1 ulp error
+crosses E2M1 ties, and an exact divide changes about 0.1% of output nibbles on
+random BF16 input. Treat sg-nvfp4 as deviating from SGLang's kernel by that much.
+Not bit checked against the kernel: no SM100 GPU was available.
 
 Both take [B, H, S, d] as attention receives K and V and return the same shape
 and dtype. SGLang calls them on [tokens, heads, d]; blocks of 16 lie along d in
@@ -94,9 +104,8 @@ def _global_scale(device):
 
 
 def sg_nvfp4_round(x):
-    fp4, block_scales, g = NVFP4.quantize(_flat(x), _global_scale(x.device))
-    y = NVFP4.dequantize(fp4, block_scales, g, dtype=x.dtype)
-    return y.reshape(x.shape)
+    fp4, block_scales = nvfp4_port_quantize(_flat(x))
+    return nvfp4_dequantize(fp4, block_scales, 1.0, dtype=x.dtype).reshape(x.shape)
 
 
 def _e2m1_code(v):
@@ -107,6 +116,29 @@ def _e2m1_code(v):
     return torch.where(v < 0, code | 8, code).to(torch.uint8)
 
 
+def _to_e4m3(v):
+    """FP32 -> float8_e4m3fn, round to nearest even. MPS has no float8 dtype, so there
+    the cast runs on the CPU and the result stays on the CPU."""
+    if v.device.type == "mps":
+        return v.cpu().to(torch.float8_e4m3fn)
+    return v.to(torch.float8_e4m3fn)
+
+
+def nvfp4_dequantize(fp4, block_scales, global_scale=1.0, dtype=torch.bfloat16):
+    """The arithmetic of NVFP4KVQuantizeUtil.dequantize's PyTorch path:
+    E2M1 value * block scale, then * global scale, in FP32, cast to dtype. Takes the
+    [B, M, N/16] scales the quantizer returns; every product is exact in BF16."""
+    b, m, n_half = fp4.shape
+    n = n_half * 2
+    codes = torch.empty(b, m, n, dtype=torch.uint8, device=fp4.device)
+    codes[..., 0::2] = fp4 & 0x0F
+    codes[..., 1::2] = (fp4 >> 4) & 0x0F
+    values = torch.tensor(_REF.E2M1_VALUES, dtype=torch.float32, device=fp4.device)[codes.long()]
+    scales = block_scales.float().to(fp4.device).unsqueeze(-1)
+    y = values.view(b, m, n // 16, 16) * scales
+    return (y.view(b, m, n) * global_scale).to(dtype)
+
+
 def nvfp4_port_quantize(t, global_scale=1.0):
     """[B, M, N] -> (uint8 [B, M, N/2], float8_e4m3fn [B, M, N/16]), the layout
     NVFP4KVQuantizeUtil.quantize returns."""
@@ -115,8 +147,8 @@ def nvfp4_port_quantize(t, global_scale=1.0):
     amax = x.abs().amax(-1)
     rcp6 = torch.tensor(1.0 / 6.0, dtype=torch.float32).item()
     sf = ((1.0 / global_scale) * (amax * rcp6)).clamp(max=448.0)  # satfinite
-    sf8 = sf.to(torch.float8_e4m3fn)                                # round to nearest even
-    sf = sf8.float()
+    sf8 = _to_e4m3(sf)                                              # round to nearest even
+    sf = sf8.float().to(t.device)
     scale = torch.where(sf != 0, 1.0 / (sf * global_scale), torch.zeros_like(sf))
     code = _e2m1_code(x * scale[..., None]).reshape(b, m, n)
     packed = (code[..., 1::2] << 4) | code[..., 0::2]

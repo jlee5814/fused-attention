@@ -38,12 +38,15 @@ Formats:
               scores, so a kernel would rotate keys once when writing and the query once per step.
     kv4h-k    rotated kv4 keys, values left as they are
     rot-id    keys rotated and rotated back with no rounding: must equal bf16
-    sg-nvfp4  SGLang NVFP4KVQuantizeUtil (global scale 1.0) on K and V; -k, -v one side only.
-              Needs SM100 or SM120: FlashInfer refuses fp4_quantize on SM90.
+    sg-nvfp4  SGLang's NVFP4 recipe (E4M3 scale per 16, global scale 1.0) on K and V; -k, -v
+              one side only. SGLang's kernel arithmetic with an exact reciprocal in place of
+              rcp.approx, which SGLang measures as changing about 0.1% of nibbles (see
+              sg_formats). Runs on any device.
     k8-sgv4   fp8 keys, sg-nvfp4 values
     nvfp4-port, nvfp4-port-k, nvfp4-port-v, k8-nvfp4-port: the same four with the
               quantize kernel ported to PyTorch and SGLang's own dequantize (see sg_formats)
-    sg-mx     SGLang FP4MXBlock16KVQuantizeUtil on K and V; -k, -v one side only
+    sg-mx     SGLang FP4MXBlock16KVQuantizeUtil on K and V, through its torch.compile (FP32
+              intermediates); -k, -v one side only
     k8-sgmxv4 fp8 keys, sg-mx values
     kv4c      keys centered, then kv4; values kv4. Centering subtracts one fixed vector per
               layer and KV head from every key and never adds it back: each query's scores

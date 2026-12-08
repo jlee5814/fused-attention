@@ -82,13 +82,22 @@ def test_sg_mx_round_trip():
 
 
 @needs_sm100
-def test_sg_nvfp4_round_trip_and_port_is_bit_exact():
+def test_sg_nvfp4_round_trip_and_port_matches_kernel():
+    """The port against FlashInfer's nvfp4_kv_quantize, the kernel SGLang calls on SM100.
+    The port uses an exact reciprocal where the kernel uses rcp.approx.ftz. SGLang measures
+    that substitution as changing about 0.1% of output nibbles on random BF16 input
+    (nvfp4_store_kv_index.cuh, rcp_approx), so up to 0.5% of nibbles, and of scale bytes,
+    may differ."""
     from quality import sg_formats
     _round_trip(sg_formats.sg_nvfp4_round, 0.2)
     x = _kv()
     real = sg_formats.NVFP4.quantize(sg_formats._flat(x), sg_formats._global_scale(x.device))
     port = sg_formats.nvfp4_port_quantize(sg_formats._flat(x))
-    assert torch.equal(real[0], port[0]) and torch.equal(real[1].view(torch.uint8), port[1].view(torch.uint8))
+    nibbles = lambda b: torch.stack((b & 0x0F, b >> 4), -1)
+    nibble_diff = (nibbles(real[0].view(torch.uint8)) != nibbles(port[0])).float().mean().item()
+    scale_diff = (real[1].view(torch.uint8) != port[1].view(torch.uint8)).float().mean().item()
+    print(f"port against kernel: {nibble_diff:.4%} of nibbles, {scale_diff:.4%} of scales differ")
+    assert nibble_diff <= 0.005 and scale_diff <= 0.005
 
 
 @needs_sm90
@@ -100,6 +109,134 @@ def test_nvfp4_port_round_trip_and_match_kv4():
     match = (a == b).float().mean().item()
     print(f"nvfp4-port equals kv4 on {match:.4%} of elements; rel diff {_rel(a, b):.2e}")
     assert match > 0.95
+
+
+
+def _fp4_test_tensor(seed=0):
+    """[B, H, S, d] BF16 over a wide range of block magnitudes, with an outlier channel,
+    zero blocks, blocks small enough to underflow an E4M3 scale, and block maxima just
+    above 6 * 2^k, where FP4 MX's exponent depends on intermediate precision."""
+    g = torch.Generator().manual_seed(seed)
+    x = torch.randn(2, 4, 64, 128, generator=g)
+    x = x * torch.exp2(torch.randint(-12, 10, (2, 4, 64, 1), generator=g).float())
+    x[..., 7] *= 20.0
+    x[0, 0, 0, :16] = 0.0
+    x[0, 1, 3, :] = 0.0
+    x[0, 2, 5, 16:32] = 1e-3                          # amax / 6 below 2^-10: scale 0
+    for i, m in enumerate((96.5, 1544.0, 0.1884765625, 0.0942382812, 6.03125, 300.0)):
+        x[1, 0, i, :16] = 0.1
+        x[1, 0, i, 3] = m
+    return x.bfloat16()
+
+
+def test_sg_mx_equals_sglang_compiled_on_cpu():
+    """sg-mx is SGLang's own compiled function: exact equality with a direct call, with
+    eager FP32 arithmetic (decision A), and a difference from eager BF16 on the boundary
+    blocks, which shows the compiled semantics are in force."""
+    from quality import sg_formats as sg
+    q, dq = sg.MX16.batched_quantize, sg.MX16.batched_dequantize
+    q_eager, dq_eager = q._torchdynamo_orig_callable, dq._torchdynamo_orig_callable
+    for seed in range(3):
+        x = _fp4_test_tensor(seed)
+        y = sg.sg_mx_round(x)
+        direct = dq(*q(sg._flat(x)), dtype=x.dtype).reshape(x.shape)
+        fp32 = dq_eager(*q_eager(sg._flat(x).float()), dtype=x.dtype).reshape(x.shape)
+        bf16 = dq_eager(*q_eager(sg._flat(x)), dtype=x.dtype).reshape(x.shape)
+        assert torch.equal(y, direct)
+        assert torch.equal(y, fp32)
+        assert not torch.equal(y, bf16)
+        assert torch.equal(y[0, 0, 0, :16], torch.zeros(16, dtype=x.dtype))
+        assert torch.equal(y[0, 1, 3], torch.zeros(128, dtype=x.dtype))
+    # amax 96.5: exponent 5 (scale 32), so 96.5 / 32 = 3.02 rounds to 3, not clipped to 6 * 16
+    assert y[1, 0, 0, 3].item() == 96.0
+
+
+_E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+
+
+def _e4m3_positive():
+    """All finite non negative E4M3 values by code: subnormals m/8 * 2^-6, then (1 + m/8) * 2^(e - 7)."""
+    import numpy as np
+    out = []
+    for code in range(0x7F):
+        e, m = code >> 3, code & 7
+        out.append(np.float32(m / 8 * 2.0 ** -6 if e == 0 else (1 + m / 8) * 2.0 ** (e - 7)))
+    return out
+
+
+def _rn_even(v, table):
+    """Index of the nearest table value to v >= 0, ties to the even code, saturating at the top."""
+    return min(range(len(table)), key=lambda i: (abs(float(table[i]) - float(v)), i & 1))
+
+
+def _quantize_block_transcription(block, global_scale=1.0):
+    """A transcription of quantize_block in SGLang's
+    python/sglang/kernels/jit/csrc/minimax/nvfp4_store_kv_index.cuh, scalar by scalar in
+    FP32, with rcp.approx.ftz replaced by an exact reciprocal (decision B):
+        sf  = rcp(gs) * (amax * rcp(6)), to E4M3 (rn, satfinite) and read back
+        osc = sf != 0 ? rcp(sf * gs) : 0
+        cvt.rn.satfinite.e2m1 of v * osc
+    Returns (scale code, 16 E2M1 codes)."""
+    import numpy as np
+    f32 = np.float32
+    rcp = lambda a: f32(1.0) / f32(a)
+    v = [f32(t) for t in block]
+    amax = f32(0.0)
+    for t in v:
+        amax = abs(t) if abs(t) > amax else amax  # noqa: FURB136  the kernel's a > amax ? a : amax
+    e4m3 = _e4m3_positive()
+    sf = f32(rcp(global_scale) * f32(amax * rcp(6.0)))
+    sf_code = _rn_even(min(sf, f32(448.0)), e4m3)
+    sf = e4m3[sf_code]
+    osc = rcp(f32(sf * f32(global_scale))) if sf != 0 else f32(0.0)
+    codes = []
+    for t in v:
+        s = f32(t * osc)
+        c = _rn_even(min(abs(s), f32(6.0)), _E2M1)
+        codes.append(c | 8 if np.signbit(s) else c)
+    return sf_code, codes
+
+
+def test_sg_nvfp4_matches_quantize_block_transcription():
+    """sg-nvfp4 against a transcription of SGLang's quantize_block (not SGLang's own code
+    running: its quantize needs FlashInfer on SM100 or SM120). The kernel writes -0 (code 8)
+    where a negative value rounds to zero; the port writes +0. Codes are compared with
+    that sign dropped, and the round trip values (where -0 == +0) compared exactly."""
+    from quality import sg_formats as sg
+    x = _fp4_test_tensor(0)[:, :, :16]                 # 2 * 4 * 16 * 8 = 1024 blocks
+    flat = sg._flat(x)
+    fp4, sf8 = sg.nvfp4_port_quantize(flat)
+    codes = torch.empty(*flat.shape, dtype=torch.uint8)
+    codes[..., 0::2], codes[..., 1::2] = fp4 & 0x0F, fp4 >> 4
+    blocks = flat.float().reshape(-1, 16)
+    want_sf, want_codes = zip(*(_quantize_block_transcription(b.tolist()) for b in blocks))
+    want_sf = torch.tensor(want_sf, dtype=torch.uint8)
+    want_codes = torch.tensor(want_codes, dtype=torch.uint8)
+    assert torch.equal(sf8.view(torch.uint8).reshape(-1), want_sf)
+    zero_sign = lambda c: torch.where(c == 8, torch.zeros_like(c), c)
+    assert torch.equal(zero_sign(codes.reshape(-1, 16)), zero_sign(want_codes))
+    assert (want_sf == 0).any() and (want_codes == 7).any()   # underflow and saturation were hit
+    e4m3 = torch.tensor(_e4m3_positive())[want_sf.long()]
+    e2m1 = torch.tensor(_E2M1 + tuple(-v for v in _E2M1))[want_codes.long()]
+    want = (e2m1 * e4m3[:, None]).reshape(x.shape).to(x.dtype)
+    assert torch.equal(sg.sg_nvfp4_round(x), want)
+
+
+def test_nvfp4_dequantize_matches_sglang_pytorch_path():
+    """nvfp4_dequantize against SGLang's own NVFP4KVQuantizeUtil.dequantize PyTorch path,
+    run on the CPU with the platform reported as SM90. SGLang's path broadcasts per block
+    scales correctly only when they come flattened to [B, M*N/16], as nvfp4_port_round
+    passes them."""
+    from quality import sg_formats as sg
+    flat = sg._flat(_fp4_test_tensor(1))
+    fp4, sf8 = sg.nvfp4_port_quantize(flat)
+    real_platform = sg._REF.get_platform
+    sg._REF.get_platform = lambda: types.SimpleNamespace(is_sm90=True, is_sm100=False, is_sm120=False)
+    try:
+        ref = sg.NVFP4.dequantize(fp4, sf8.reshape(sf8.shape[0], -1), 1.0, dtype=torch.bfloat16)
+    finally:
+        sg._REF.get_platform = real_platform
+    assert torch.equal(sg.nvfp4_dequantize(fp4, sf8, 1.0, dtype=torch.bfloat16), ref)
 
 
 def test_e2m1_codes_match_kv4():
