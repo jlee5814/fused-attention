@@ -1,0 +1,9 @@
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Fetching 10 files:  10%|█         | 1/10 [00:00<00:02,  4.25it/s]Your IP address has downloaded a large amount without being logged in over the last 30 days. To protect our platform health, once it reaches the max quota for anonymous downloads, downloads will be throttled or blocked. Log in to use your account's own allowance.
+Fetching 10 files:  50%|█████     | 5/10 [00:00<00:00, 12.60it/s]Fetching 10 files:  70%|███████   | 7/10 [00:02<00:01,  2.51it/s]Fetching 10 files:  80%|████████  | 8/10 [00:02<00:00,  2.35it/s]Fetching 10 files:  90%|█████████ | 9/10 [00:05<00:00,  1.14it/s]Fetching 10 files: 100%|██████████| 10/10 [00:06<00:00,  1.03it/s]Fetching 10 files: 100%|██████████| 10/10 [00:06<00:00,  1.56it/s]
+/root/hf/hub/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c
+Generating test split:   0%|          | 0/100 [00:00<?, ? examples/s]Generating test split: 100%|██████████| 100/100 [00:00<00:00, 617.39 examples/s]Generating test split: 100%|██████████| 100/100 [00:00<00:00, 613.36 examples/s]
+Dataset({
+    features: ['short_book_title', 'publication_date', 'url', 'text'],
+    num_rows: 100
+})

@@ -13,8 +13,10 @@ registered under the same name copies the keys and values it receives at --layer
 (a) Equality. For each captured tensor, sg_mx_round (quality/sg_formats.py, SGLang's
     @torch.compile batched_quantize and batched_dequantize, called as the harness calls
     it) against eager_mx_round below, an FP32 transcription of the same two functions.
-    Pass means zero differing bits in the rounded tensor, the packed codes and the scale
-    bytes. The torch._dynamo counters, the compiled cache entries per function, and the
+    Pass means no element of the rounded tensor differs numerically (a != b, so -0.0
+    equals +0.0) and no packed code byte or scale byte differs. Bitwise differences in
+    the rounded tensor are reported too, split into signed zeros (both zero, signs
+    differ: information only) and any others. The torch._dynamo counters, the compiled cache entries per function, and the
     shapes the harness passed show whether compiled code ran at every shape. SGLang's
     own functions run eager on BF16 input differ from both on a small share of blocks
     (their division and log2 round to BF16); that count shows the check could tell a
@@ -98,6 +100,18 @@ def n_diff(a, b):
     return int((_bits(a) != _bits(b)).sum().item())
 
 
+def value_diff(a, b):
+    """Numeric and bitwise comparison of two float tensors of one dtype."""
+    bitwise = _bits(a) != _bits(b)
+    both_zero = (a == 0) & (b == 0)
+    signed_zero = both_zero & (torch.signbit(a) != torch.signbit(b))
+    return {"bitwise": int(bitwise.sum().item()),
+            "numeric": int((a != b).sum().item()),
+            "max_abs": (a.float() - b.float()).abs().max().item(),
+            "signed_zero": int(signed_zero.sum().item()),
+            "other_bitwise": int((bitwise & ~signed_zero).sum().item())}
+
+
 def rel_rms(rounded, x):
     xf = x.float()
     return ((rounded.float() - xf).pow(2).mean().sqrt() / xf.pow(2).mean().sqrt()).item()
@@ -148,11 +162,14 @@ def check_a(x, name):
     bf_packed, bf_scales = orig_q(flat)
     eager_bf16 = orig_d(bf_packed, bf_scales, dtype=x.dtype).reshape(x.shape)
     blocks = flat.numel() // 16
+    d = value_diff(compiled, eager)
     return {"tensor": name, "shape": list(x.shape), "elements": x.numel(), "blocks": blocks,
-            "diff_elements": n_diff(compiled, eager),
+            "diff_elements": d["bitwise"], "diff_numeric": d["numeric"], "max_abs_diff": d["max_abs"],
+            "diff_signed_zero": d["signed_zero"], "diff_other": d["other_bitwise"],
             "diff_codes": n_diff(c_packed, e_packed), "diff_scale_bytes": n_diff(c_scales, e_scales),
+            "codes_negative_zero": int(((e_packed & 0x0F) == 0x8).sum().item() + ((e_packed >> 4) == 0x8).sum().item()),
             "nan_compiled": int(torch.isnan(compiled).sum().item()),
-            "eager_bf16_diff_elements": n_diff(eager_bf16, eager),
+            "eager_bf16_diff_elements": value_diff(eager_bf16, eager)["numeric"],
             "eager_bf16_diff_scale_bytes": n_diff(bf_scales, e_scales)}
 
 
@@ -199,7 +216,7 @@ def summarize(res):
     lines = []
     p = lines.append
     a, dyn = res["a"], res["dynamo"]
-    diff = sum(r["diff_elements"] + r["diff_codes"] + r["diff_scale_bytes"] for r in a)
+    diff = sum(r["diff_numeric"] + r["diff_codes"] + r["diff_scale_bytes"] for r in a)
     compiled_everywhere = (dyn["frames_failed"] == 0 and dyn["graph_breaks"] == 0 and not dyn["limit_warnings"]
                            and all(0 < n <= dyn["recompile_limit"] for n in dyn["cache_entries"].values()))
     ok = diff == 0 and compiled_everywhere
@@ -211,11 +228,14 @@ def summarize(res):
     elements = sum(r["elements"] for r in a)
     blocks = sum(r["blocks"] for r in a)
     p(f"    {len(a)} tensors, {elements} elements, {blocks} blocks of 16")
-    p(f"    differing: rounded elements {sum(r['diff_elements'] for r in a)}, packed code bytes "
-      f"{sum(r['diff_codes'] for r in a)}, scale bytes {sum(r['diff_scale_bytes'] for r in a)}; "
-      f"NaN {sum(r['nan_compiled'] for r in a)}")
-    p(f"    SGLang eager on BF16 input differs from the transcription in {sum(r['eager_bf16_diff_elements'] for r in a)} "
-      f"elements and {sum(r['eager_bf16_diff_scale_bytes'] for r in a)} scale bytes (an eager fallback would show here)")
+    p(f"    rounded elements differing numerically {sum(r['diff_numeric'] for r in a)}, max |difference| "
+      f"{max(r['max_abs_diff'] for r in a):.3g}; packed code bytes {sum(r['diff_codes'] for r in a)}, "
+      f"scale bytes {sum(r['diff_scale_bytes'] for r in a)}; NaN {sum(r['nan_compiled'] for r in a)}")
+    p(f"    rounded elements differing bitwise {sum(r['diff_elements'] for r in a)}: signed zeros "
+      f"{sum(r['diff_signed_zero'] for r in a)} (information only), other {sum(r['diff_other'] for r in a)}; "
+      f"code 0x8 (negative zero) stored {sum(r['codes_negative_zero'] for r in a)} times")
+    p(f"    SGLang eager on BF16 input differs from the transcription numerically in "
+      f"{sum(r['eager_bf16_diff_elements'] for r in a)} elements and {sum(r['eager_bf16_diff_scale_bytes'] for r in a)} scale bytes (an eager fallback would show here)")
     p(f"    dynamo: frames {dyn['counters'].get('frames', {})}, unique graphs "
       f"{dyn['counters'].get('stats', {}).get('unique_graphs')}, recompiles {dyn['recompiles']}, "
       f"failed frames {dyn['frames_failed']}, graph breaks {dyn['graph_breaks']}, "
@@ -224,6 +244,8 @@ def summarize(res):
       f"{dyn['harness_calls']} times at shapes {dyn['harness_shapes']}")
     if not compiled_everywhere:
         p("    compiled code did not run at every shape: see the dynamo block in check.json")
+    if any(r["diff_other"] for r in a):
+        p("    some bitwise differences are not signed zeros: see diff_other in check.json")
     p("")
     p("(b) RMS(rounded - original) / RMS(original), mean over the captured layers and inputs")
     p(f"    {'format':9s} {'keys':>8s} {'values':>8s} | keys by layer ({res['inputs'][0]})")
@@ -333,7 +355,8 @@ def main():
             for side, x in (("k", key), ("v", value)):
                 row = check_a(x, f"{name} layer {i} {side}")
                 res["a"].append(row)
-                print(f"  (a) {row['tensor']:24s} diff {row['diff_elements']} codes {row['diff_codes']} "
+                print(f"  (a) {row['tensor']:24s} numeric {row['diff_numeric']} bitwise {row['diff_elements']} "
+                      f"signed zero {row['diff_signed_zero']} other {row['diff_other']} codes {row['diff_codes']} "
                       f"scales {row['diff_scale_bytes']}  eager bf16 diff {row['eager_bf16_diff_elements']}",
                       flush=True)
             res["b"][name][str(i)] = check_b(key, value)

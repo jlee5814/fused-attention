@@ -1,0 +1,56 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Loading weights:   0%|          | 0/398 [00:00<?, ?it/s]Loading weights: 100%|██████████| 398/398 [00:00<00:00, 8570.62it/s]
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (136936 > 131072). Running this sequence through the model will result in indexing errors
+Qwen/Qwen3-4B on cuda: 36 layers, inputs pg19 32768 tokens, recall 32759 tokens
+  (a) pg19 layer 0 k           diff 6999447 codes 0 scales 0  eager bf16 diff 1267
+  (a) pg19 layer 0 v           diff 2429204 codes 0 scales 0  eager bf16 diff 139288
+  (a) pg19 layer 9 k           diff 2382134 codes 0 scales 0  eager bf16 diff 0
+  (a) pg19 layer 9 v           diff 1744447 codes 0 scales 0  eager bf16 diff 92
+  (a) pg19 layer 18 k          diff 2275030 codes 0 scales 0  eager bf16 diff 62
+  (a) pg19 layer 18 v          diff 1928582 codes 0 scales 0  eager bf16 diff 49
+  (a) pg19 layer 27 k          diff 3025365 codes 0 scales 0  eager bf16 diff 36
+  (a) pg19 layer 27 v          diff 1768821 codes 0 scales 0  eager bf16 diff 36
+  (a) pg19 layer 35 k          diff 3934732 codes 0 scales 0  eager bf16 diff 3
+  (a) pg19 layer 35 v          diff 1758947 codes 0 scales 0  eager bf16 diff 0
+  (a) recall layer 0 k         diff 8080910 codes 0 scales 0  eager bf16 diff 611
+  (a) recall layer 0 v         diff 3152568 codes 0 scales 0  eager bf16 diff 126053
+  (a) recall layer 9 k         diff 2449531 codes 0 scales 0  eager bf16 diff 0
+  (a) recall layer 9 v         diff 1826395 codes 0 scales 0  eager bf16 diff 1016
+  (a) recall layer 18 k        diff 2194746 codes 0 scales 0  eager bf16 diff 42
+  (a) recall layer 18 v        diff 1920911 codes 0 scales 0  eager bf16 diff 128
+  (a) recall layer 27 k        diff 2781591 codes 0 scales 0  eager bf16 diff 54
+  (a) recall layer 27 v        diff 1773509 codes 0 scales 0  eager bf16 diff 52
+  (a) recall layer 35 k        diff 4162875 codes 0 scales 0  eager bf16 diff 4
+  (a) recall layer 35 v        diff 1860496 codes 0 scales 0  eager bf16 diff 0
+Qwen/Qwen3-4B on cuda, 32768 tokens; layers [0, 9, 18, 27, 35]; inputs pg19, recall
+
+(a) sg_mx_round (compiled, as the harness calls it) against the eager FP32 transcription: FAIL
+    20 tensors, 670996480 elements, 41937280 blocks of 16
+    differing: rounded elements 58450241, packed code bytes 0, scale bytes 0; NaN 0
+    SGLang eager on BF16 input differs from the transcription in 268793 elements and 63666 scale bytes (an eager fallback would show here)
+    dynamo: frames {'total': 5, 'ok': 5}, unique graphs 4, recompiles 3, failed frames 0, graph breaks 0, limit warnings 0
+    cache entries {'batched_quantize': 2, 'batched_dequantize': 2} (limit 8); harness called sg_mx_round 184 times at shapes {'(1, 8, 32768, 128)': 164, '(1, 8, 32759, 128)': 20}
+
+(b) RMS(rounded - original) / RMS(original), mean over the captured layers and inputs
+    format        keys   values | keys by layer (pg19)
+    sg-mx       0.1242   0.1201 | L0 0.1071 L9 0.1218 L18 0.1210 L27 0.1265 L35 0.1416
+    sg-nvfp4    0.0830   0.0938 | L0 0.0467 L9 0.0928 L18 0.0924 L27 0.0919 L35 0.0938
+    kv4         0.0828   0.0937 | L0 0.0467 L9 0.0926 L18 0.0923 L27 0.0918 L35 0.0936
+    k8v4        0.0264   0.0937 | L0 0.0250 L9 0.0267 L18 0.0266 L27 0.0265 L35 0.0257
+    values by layer:
+    sg-mx     L0 0.1264 L9 0.1153 L18 0.1185 L27 0.1155 L35 0.1158
+    sg-nvfp4  L0 0.0948 L9 0.0944 L18 0.0930 L27 0.0941 L35 0.0940
+    kv4       L0 0.0947 L9 0.0943 L18 0.0929 L27 0.0940 L35 0.0939
+    k8v4      L0 0.0947 L9 0.0943 L18 0.0929 L27 0.0940 L35 0.0939
+    recall: sg-mx k 0.1248 v 0.1219  sg-nvfp4 k 0.0824 v 0.0935  kv4 k 0.0823 v 0.0934  k8v4 k 0.0266 v 0.0934
+
+(c) attention output relative L2 against bf16 on the PG19 window, by query position; each layer reads bf16 inputs. Five layers with the largest sg-mx error in the 8k-32k bucket:
+    layer     sg-mx  sg-nvfp4      k8v4   | sg-mx 0-2k 2k-8k 8k-32k
+        4    0.8224    0.5310    0.1945   | 0.4760 0.5598 0.8224
+        8    0.8067    0.3080    0.2161   | 0.3891 0.4390 0.8067
+        0    0.7465    0.2925    0.1886   | 0.2438 0.2958 0.7465
+        5    0.7140    0.2778    0.1718   | 0.3053 0.3638 0.7140
+       10    0.6782    0.2851    0.1830   | 0.3305 0.5259 0.6782
+     mean    0.4252    0.2076    0.1187   | 0.3149 0.3386 0.4252
+    whole layer numbers match the harness probe: max difference 0.00e+00
+wrote results/sgmx-check/check.json, summary.txt, c_by_layer.txt

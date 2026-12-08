@@ -1,0 +1,4 @@
+   setup: exit 0, 20 s (total 20 s)
+   download: exit 0, 17 s (total 40 s)
+   check: exit 0, 54 s (total 94 s)
+total: 94 s
