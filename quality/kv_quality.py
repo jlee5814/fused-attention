@@ -15,7 +15,8 @@ perplexity is measured on one of two text sources (--data):
 
 Loss is computed per token (the LM head runs on 4096 positions at a time) and also
 saved per window as NLL sums and token counts by position bucket (BUCKET_EDGES: 0 to 2k,
-2k to 8k, 8k to 32k, 32k to 64k, 64k up). A token's position is the number of tokens
+2k to 8k, 8k to 32k, 32k to 64k, 64k to 96k, 96k up; results before
+the 96k edge have one bucket, 64k up). A token's position is the number of tokens
 before it. The whole window perplexity is exp(total NLL / tokens), as before.
 
 --recall replaces perplexity with an exact recall test: a context of records
@@ -50,6 +51,8 @@ Formats:
     k8-sgmxv4 fp8 keys, sg-mx values
     sg-mx-56225 sg-mx with SGLang PR 56225's batched_quantize (per block, the scale exponent
               with the smaller round trip error of the ceiling one and the one below)
+    fp4_e4m3_block16 SGLang PR 55684's FP4 KV cache: E2M1 values, one E4M3 scale per 16, no
+              global scale; the same layout as kv4, rounded by the PR's arithmetic (see sg_formats)
     kv4c      keys centered, then kv4; values kv4. Centering subtracts one fixed vector per
               layer and KV head from every key and never adds it back: each query's scores
               all shift by the same amount, which softmax ignores. The vector is the mean
@@ -58,6 +61,11 @@ Formats:
     cent-id   keys centered with no rounding: must equal bf16
     kv4c-cal, kv4ch-cal, cent-id-cal: the same three with the mean taken once from a
               calibration window (the first --length tokens of WikiText-2 train) and reused
+
+--recall-lookups sets the lookup count (default 32; the earlier prompts used 32).
+--flash-only runs every attention call under SDPBackend.FLASH_ATTENTION, so a fallback to
+another SDPA kernel raises instead of passing silently. On CUDA each format's peak memory
+(torch.cuda.max_memory_allocated) is printed and saved as peak_gib.
 
 --decode-faithful: every query reads its own key and value unrounded and only
 earlier positions rounded, as in decode, where the current token's K and V come
@@ -90,6 +98,7 @@ from fused_attention import kv4
 
 ORIGINAL = ("bf16", "fp8", "kv4", "kv4-k", "kv4-v", "k8v4", "kv4h")
 SG = ("sg-nvfp4", "sg-nvfp4-k", "sg-nvfp4-v", "k8-sgv4", "sg-mx", "sg-mx-k", "sg-mx-v", "k8-sgmxv4", "sg-mx-56225",
+      "fp4_e4m3_block16",
       "nvfp4-port", "nvfp4-port-k", "nvfp4-port-v", "k8-nvfp4-port")
 CENTERED = ("cent-id", "kv4c", "kv4ch", "cent-id-cal", "kv4c-cal", "kv4ch-cal")
 ALL_FORMATS = ORIGINAL + ("kv4h-k", "rot-id") + SG + CENTERED
@@ -97,8 +106,8 @@ FORMATS = ORIGINAL
 STATE = {"fmt": "bf16", "probe": None, "faithful": False, "layer": None, "calib": None, "causal_checked": False}
 CAL_MEAN = {}  # layer index -> mean key over the calibration window, [1, Hkv, 1, d] FP32
 
-BUCKET_EDGES = (0, 2048, 8192, 32768, 65536)          # tokens before the predicted token
-BUCKET_LABELS = ("0 to 2k", "2k to 8k", "8k to 32k", "32k to 64k", "64k up")
+BUCKET_EDGES = (0, 2048, 8192, 32768, 65536, 98304)   # tokens before the predicted token
+BUCKET_LABELS = ("0 to 2k", "2k to 8k", "8k to 32k", "32k to 64k", "64k to 96k", "96k up")
 LM_HEAD_CHUNK = 4096
 PG19 = ("emozilla/pg19-test", "c5e39bf32e33f9111323aa68d7d9000d22722035")  # repo, pinned revision
 RECALL_SEED = 0
@@ -186,6 +195,7 @@ _SPEC = {
     "sg-mx-v": ("none", "sgmx"),
     "k8-sgmxv4": ("fp8", "sgmx"),
     "sg-mx-56225": ("sgmx56", "sgmx56"),
+    "fp4_e4m3_block16": ("e4m3b16", "e4m3b16"),
     "nvfp4-port": ("nvport", "nvport"),
     "nvfp4-port-k": ("nvport", "none"),
     "nvfp4-port-v": ("none", "nvport"),
@@ -202,6 +212,7 @@ _ROUNDERS = {
     "kv4h": lambda: _kv4h_round, "rot": lambda: _rot_id,
     "sgnv": lambda: _sg("sg_nvfp4_round"), "sgmx": lambda: _sg("sg_mx_round"),
     "sgmx56": lambda: _sg("sg_mx_56225_round"),
+    "e4m3b16": lambda: _sg("fp4_e4m3_block16_round"),
     "nvport": lambda: _sg("nvfp4_port_round"),
     "cid": lambda: _centered(_none, False), "cid-cal": lambda: _centered(_none, True),
     "kv4c": lambda: _centered(_kv4_round, False), "kv4c-cal": lambda: _centered(_kv4_round, True),
@@ -209,9 +220,9 @@ _ROUNDERS = {
 }
 # bytes per token and head for one side at d = 128
 # (the centered arms add one d vector per layer and KV head, shared by every token: not counted)
-SIDE_BYTES = {"none": 256, "rot": 256, "fp8": 128, "kv4": 72, "kv4h": 72, "sgnv": 72, "sgmx": 72, "sgmx56": 72, "nvport": 72,
+SIDE_BYTES = {"none": 256, "rot": 256, "fp8": 128, "kv4": 72, "kv4h": 72, "sgnv": 72, "sgmx": 72, "sgmx56": 72, "e4m3b16": 72, "nvport": 72,
               "cid": 256, "cid-cal": 256, "kv4c": 72, "kv4c-cal": 72, "kv4ch": 72, "kv4ch-cal": 72}
-SIDE_BITS = {"none": 16, "rot": 16, "fp8": 8, "kv4": 4.5, "kv4h": 4.5, "sgnv": 4.5, "sgmx": 4.5, "sgmx56": 4.5, "nvport": 4.5,
+SIDE_BITS = {"none": 16, "rot": 16, "fp8": 8, "kv4": 4.5, "kv4h": 4.5, "sgnv": 4.5, "sgmx": 4.5, "sgmx56": 4.5, "e4m3b16": 4.5, "nvport": 4.5,
              "cid": 16, "cid-cal": 16, "kv4c": 4.5, "kv4c-cal": 4.5, "kv4ch": 4.5, "kv4ch-cal": 4.5}
 
 
@@ -444,6 +455,26 @@ def recall(model, ids, items, device):
     return {"overall": overall, "by_depth": by_quarter, "lookups": out}
 
 
+def _start(device):
+    """Reset the CUDA peak memory counter (synchronized) and return the start time."""
+    if device.startswith("cuda"):
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+    return time.time()
+
+
+def _peak_gib(device):
+    """Peak memory allocated since _start, in GiB; NaN off CUDA."""
+    if not device.startswith("cuda"):
+        return float("nan")
+    torch.cuda.synchronize()
+    return torch.cuda.max_memory_allocated() / 2**30
+
+
+def _peak_text(gib):
+    return "" if math.isnan(gib) else f"  peak {gib:.1f} GiB"
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--model", default="Qwen/Qwen3-0.6B")
@@ -458,11 +489,18 @@ def main():
     p.add_argument("--no-probe", action="store_true")
     p.add_argument("--data", choices=("wikitext", "pg19"), default="wikitext")
     p.add_argument("--recall", action="store_true", help="run the exact recall test instead of perplexity")
+    p.add_argument("--recall-lookups", type=int, default=RECALL_LOOKUPS, help="lookups per recall context")
+    p.add_argument("--flash-only", action="store_true", help="allow only the flash SDPA kernel")
     args = p.parse_args()
     global FORMATS
     FORMATS = tuple(args.formats.split(","))
     assert FORMATS[0] == "bf16" and all(f in _SPEC for f in FORMATS), FORMATS
     STATE["faithful"] = args.decode_faithful
+    if args.flash_only:
+        assert args.device.startswith("cuda"), "--flash-only needs CUDA"
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        STATE["sdpa_kernel"] = sdpa_kernel([SDPBackend.FLASH_ATTENTION])  # held for the whole run
+        STATE["sdpa_kernel"].__enter__()
 
     tok = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForCausalLM.from_pretrained(
@@ -474,10 +512,11 @@ def main():
         raise SystemExit(f"{args.model} transforms its logits ({', '.join(scaled)}); token_nll does not")
 
     if args.recall:
-        ids, items, info = recall_prompt(tok, args.length)
-        windows, data = [], {"source": "recall", "seed": RECALL_SEED, "lookups": RECALL_LOOKUPS, **info}
+        assert args.recall_lookups >= 4, "--recall-lookups needs at least one lookup per depth quarter"
+        ids, items, info = recall_prompt(tok, args.length, lookups=args.recall_lookups)
+        windows, data = [], {"source": "recall", "seed": RECALL_SEED, "lookups": args.recall_lookups, **info}
         print(f"{args.model} on {args.device}: recall, {info['records']} records, {info['tokens']} tokens, "
-              f"{RECALL_LOOKUPS} lookups")
+              f"{args.recall_lookups} lookups")
     else:
         windows, data = load_windows(tok, args.data, args.length, args.windows)
         if not windows:
@@ -488,7 +527,7 @@ def main():
     here = pathlib.Path(__file__).parent
     sha = lambda f: hashlib.sha256((here / f).read_bytes()).hexdigest()
     result = {"model": args.model, "length": args.length, "windows": len(windows), "data": data,
-              "decode_faithful": args.decode_faithful,
+              "decode_faithful": args.decode_faithful, "flash_only": args.flash_only,
               "env": {"torch": torch.__version__, "cuda": torch.version.cuda,
                       "transformers": transformers.__version__,
                       "device": torch.cuda.get_device_name() if args.device.startswith("cuda") else args.device,
@@ -502,6 +541,10 @@ def main():
         from quality import sg_formats
         result["env"]["sglang_sha"] = sg_formats.SGLANG_SHA
         result["env"]["sglang_ref_sha256"] = sg_formats.REF_SHA256
+        if "fp4_e4m3_block16" in FORMATS:
+            result["env"]["pr55684_head"] = sg_formats.PR55684_HEAD
+            result["env"]["pr55684_ref_sha256"] = sg_formats.REF_55684_SHA256
+            result["env"]["pr55684_fake_quant_sha256"] = sg_formats.FAKE_55684_SHA256
         if "sg-mx-56225" in FORMATS:
             result["env"]["pr56225_head"] = sg_formats.PR56225_HEAD
             result["env"]["pr56225_ref_sha256"] = sg_formats.REF_56225_SHA256
@@ -519,11 +562,13 @@ def main():
         result["recall"] = {}
         for fmt in FORMATS:
             STATE["fmt"] = fmt
-            t = time.time()
+            t = _start(args.device)
             r = result["recall"][fmt] = recall(model, ids, items, args.device)
+            r["seconds"], r["peak_gib"] = time.time() - t, _peak_gib(args.device)
             o = r["overall"]
             print(f"  {fmt:6s} fully correct {o['fully_correct']:.3f}  token accuracy {o['token_accuracy']:.3f}"
-                  f"  mean answer NLL {o['mean_answer_nll']:.3f}  {time.time() - t:5.1f} s", flush=True)
+                  f"  mean answer NLL {o['mean_answer_nll']:.3f}  {r['seconds']:5.1f} s"
+                  f"{_peak_text(r['peak_gib'])}", flush=True)
             for label, q in r["by_depth"].items():
                 print(f"         depth {label:10s} fully correct {q['fully_correct']:.3f}"
                       f"  token accuracy {q['token_accuracy']:.3f}  NLL {q['mean_answer_nll']:.3f}")
@@ -535,10 +580,12 @@ def main():
     result["buckets"] = {"edges": BUCKET_EDGES, "labels": BUCKET_LABELS,
                          "position": "tokens before the predicted token"}
     result["by_position"] = {}
+    result["peak_gib"], result["seconds"] = {}, {}
     for fmt in FORMATS:
         STATE["fmt"] = fmt
-        t = time.time()
+        t = _start(args.device)
         result["ppl"][fmt], result["by_position"][fmt] = perplexity(model, windows, args.device)
+        result["seconds"][fmt], result["peak_gib"][fmt] = time.time() - t, _peak_gib(args.device)
         base = result["ppl"]["bf16"]
         bp = result["by_position"][fmt]
         tok_b = [sum(c[i] for c in bp["tokens"]) for i in range(len(BUCKET_LABELS))]
@@ -546,7 +593,7 @@ def main():
         buckets = "  ".join(f"{BUCKET_LABELS[i]}: {math.exp(nll_b[i] / tok_b[i]):.3f}"
                             for i in range(len(BUCKET_LABELS)) if tok_b[i])
         print(f"  {fmt:6s} perplexity {result['ppl'][fmt]:8.3f}  ({result['ppl'][fmt] / base - 1:+.2%})"
-              f"  {time.time() - t:5.1f} s  [{buckets}]", flush=True)
+              f"  {result['seconds'][fmt]:5.1f} s{_peak_text(result['peak_gib'][fmt])}  [{buckets}]", flush=True)
         with open(args.out, "w") as f:
             json.dump(result, f, indent=1)
 

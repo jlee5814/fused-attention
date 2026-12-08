@@ -324,3 +324,88 @@ def test_decode_faithful_without_diag_equals_rounded_sdpa():
     assert _rel(faithful, full) < _rel(out, full)
     # the first query has only itself to read, so its output is exact
     assert _rel(faithful[:, :1], full[:, :1]) < 1e-2
+
+
+def _e4m3_tie_tensor():
+    """_fp4_test_tensor plus blocks whose amax / 6 is exactly halfway between two E4M3
+    values: amax 7.125 (1.1875, between 1.125 and 1.25: round to even goes up) and amax
+    6.375 (1.0625, between 1.0 and 1.125: round to even goes down), at several scales."""
+    x = _fp4_test_tensor(1).float()
+    for i, amax in enumerate((7.125, 6.375, 7.125 * 2**-6, 6.375 * 2**4, 0.75 * 6 * 1.0625)):
+        x[1, 1, i, :16] = torch.linspace(-0.5, 0.5, 16) * amax
+        x[1, 1, i, 5] = -amax
+    return x.bfloat16()
+
+
+def _nibbles(b):
+    return torch.stack((b & 0x0F, b >> 4), -1).flatten(-2)
+
+
+def test_fp4_e4m3_block16_equals_pr55684_on_cpu():
+    """fp4_e4m3_block16 against SGLang PR 55684's own PyTorch code, bit for bit:
+    rounding equals the PR's dequantize_compressed_kv_fp4 on the harness's code and scale
+    bytes (the PR function, run from the vendored file), and equals the PR's reference
+    fake_quant_compressed_kv numerically, with every bitwise difference a signed zero:
+    the kernel stores +0 (code 0) where fake_quant_compressed_kv returns -0."""
+    from quality import sg_formats as sg
+    for x in (*(_fp4_test_tensor(s) for s in range(3)), _e4m3_tie_tensor()):
+        codes, scales = sg.fp4_e4m3_block16_quantize(x)
+        assert codes.shape == (*x.shape[:-1], 64) and scales.shape == (*x.shape[:-1], 8)
+        assert codes.dtype == scales.dtype == torch.uint8
+        y = sg.fp4_e4m3_block16_round(x)
+        assert y.dtype == x.dtype and y.shape == x.shape
+        assert torch.equal(y.view(torch.int16), sg.PR55684_DEQUANTIZE(codes, scales, x.dtype).view(torch.int16))
+        ref = sg.FAKE_55684_MOD.fake_quant_compressed_kv(x)
+        assert torch.equal(y, ref), "numeric difference from the PR's fake_quant_compressed_kv"
+        bitwise = y.view(torch.int16) != ref.view(torch.int16)
+        assert bool(((y == 0) & (ref == 0))[bitwise].all()), "a bitwise difference that is not a signed zero"
+        assert not bool((_nibbles(codes) == 8).any()), "the PR kernel never stores code 8 (-0)"
+        assert not bool(torch.signbit(y[y == 0]).any())
+    _round_trip(sg.fp4_e4m3_block16_round, 0.2)
+
+
+def test_fp4_e4m3_block16_against_kv4():
+    """Same layout as kv4; values differ only in blocks whose amax / 6 is an exact E4M3 tie
+    (kv4 takes the lower value, the PR rounds to even), plus signed zeros."""
+    from fused_attention import kv4
+    from quality import sg_formats as sg
+    x = _e4m3_tie_tensor()
+    codes, scales = sg.fp4_e4m3_block16_quantize(x)
+    rec = kv4.pack(x)
+    assert rec.shape[-1] == codes.shape[-1] + scales.shape[-1] == 72
+    kv4_scales = rec[..., 64:]
+    y, k = sg.fp4_e4m3_block16_round(x).float(), kq._kv4_round(x).float()
+    blocks_differ = (y.unflatten(-1, (8, 16)) != k.unflatten(-1, (8, 16))).any(-1)
+    scale_differ = scales != kv4_scales
+    assert torch.equal(blocks_differ, scale_differ), "values differ only where the scale byte differs"
+    amax6 = x.float().unflatten(-1, (8, 16)).abs().amax(-1) / 6.0
+    table = kv4.e4m3_table()
+    lo, hi = table[kv4_scales[scale_differ].long()], table[scales[scale_differ].long()]
+    assert bool((hi > lo).all()) and torch.equal(amax6[scale_differ], (lo + hi) / 2), "a non tie difference"
+    print(f"fp4_e4m3_block16 vs kv4: {int(scale_differ.sum())} of {scale_differ.numel()} blocks differ, all E4M3 ties")
+    assert int(scale_differ.sum()) >= 2                   # the crafted round up ties
+
+
+@needs_cuda
+def test_fp4_e4m3_block16_equals_pr55684_triton_kernel():
+    """The harness quantize against PR 55684's Triton store kernel itself, run from the
+    vendored file: code bytes, scale bytes and dequantized output equal bit for bit."""
+    import importlib.util
+
+    from quality import sg_formats as sg
+    spec = importlib.util.spec_from_file_location("fp4_compressed_kv_pr55684", sg.REF_55684)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for x in (*(_fp4_test_tensor(s) for s in range(3)), _e4m3_tie_tensor()):
+        x = x.to("cuda")
+        t = x.reshape(-1, x.shape[-1])[:, None, :].contiguous()      # [tokens, 1 head, d]
+        slots = t.shape[0] + 5
+        loc = torch.randperm(slots, device="cuda")[: t.shape[0]]
+        codes = torch.zeros(slots, 1, 64, dtype=torch.uint8, device="cuda")
+        scales = torch.zeros(slots, 1, 8, dtype=torch.uint8, device="cuda")
+        mod.store_compressed_kv_fp4(t, loc, codes, scales)
+        k_codes, k_scales = codes[loc], scales[loc]
+        h_codes, h_scales = sg.fp4_e4m3_block16_quantize(t)
+        assert torch.equal(k_codes, h_codes) and torch.equal(k_scales, h_scales)
+        kernel = mod.dequantize_compressed_kv_fp4(k_codes, k_scales, x.dtype).reshape(x.shape)
+        assert torch.equal(kernel.view(torch.int16), sg.fp4_e4m3_block16_round(x).view(torch.int16))

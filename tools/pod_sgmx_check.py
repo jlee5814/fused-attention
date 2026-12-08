@@ -22,7 +22,8 @@ registered under the same name copies the keys and values it receives at --layer
     (their division and log2 round to BF16); that count shows the check could tell a
     silent eager fallback from compiled code.
 (b) Rounding error. RMS(rounded minus original) / RMS(original), keys and values apart,
-    for sg-mx, sg-mx-56225 (SGLang PR 56225's batched_quantize), sg-nvfp4, kv4 and k8v4,
+    for sg-mx, sg-mx-56225 (SGLang PR 56225's batched_quantize), sg-nvfp4, fp4_e4m3_block16
+    (SGLang PR 55684), kv4 and k8v4,
     on the same captured tensors. Also the share of blocks where PR 56225 stores a scale
     byte one lower than main (the exponent below the ceiling); any other change of scale
     byte is counted apart and should be zero.
@@ -49,9 +50,10 @@ from transformers import AttentionInterface, AutoModelForCausalLM, AutoTokenizer
 from quality import kv_quality as kq
 from quality import sg_formats as sg
 
-ERR_FORMATS = ("sg-mx", "sg-mx-56225", "sg-nvfp4", "kv4", "k8v4")  # check (b)
+ERR_FORMATS = ("sg-mx", "sg-mx-56225", "sg-nvfp4", "fp4_e4m3_block16", "kv4", "k8v4")  # check (b)
 PROBE_FORMATS = ("bf16", "sg-mx", "sg-nvfp4", "k8v4")     # check (c)
-QUERY_BUCKETS = ((0, 2048, "0-2k"), (2048, 8192, "2k-8k"), (8192, 32768, "8k-32k"))
+QUERY_BUCKETS = ((0, 2048, "0-2k"), (2048, 8192, "2k-8k"), (8192, 32768, "8k-32k"),
+                 (32768, 65536, "32k-64k"), (65536, 131072, "64k-128k"))
 E2M1_MAX = 6.0
 E2M1_BOUNDS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)
 E2M1_MAG = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
@@ -257,17 +259,17 @@ def summarize(res):
         p("    some bitwise differences are not signed zeros: see diff_other in check.json")
     p("")
     p("(b) RMS(rounded - original) / RMS(original), mean over the captured layers and inputs")
-    p(f"    {'format':11s} {'keys':>8s} {'values':>8s} | keys by layer ({res['inputs'][0]})")
+    p(f"    {'format':16s} {'keys':>8s} {'values':>8s} | keys by layer ({res['inputs'][0]})")
     for fmt in ERR_FORMATS:
         cells = [res["b"][inp][str(i)][fmt] for inp in res["inputs"] for i in res["layers"]]
         mk = sum(c["k"] for c in cells) / len(cells)
         mv = sum(c["v"] for c in cells) / len(cells)
         per = " ".join(f"L{i} {res['b'][res['inputs'][0]][str(i)][fmt]['k']:.4f}" for i in res["layers"])
-        p(f"    {fmt:11s} {mk:8.4f} {mv:8.4f} | {per}")
+        p(f"    {fmt:16s} {mk:8.4f} {mv:8.4f} | {per}")
     p("    values by layer:")
     for fmt in ERR_FORMATS:
         per = " ".join(f"L{i} {res['b'][res['inputs'][0]][str(i)][fmt]['v']:.4f}" for i in res["layers"])
-        p(f"    {fmt:11s} {per}")
+        p(f"    {fmt:16s} {per}")
     for inp in res["inputs"][1:]:
         p(f"    {inp}: " + "  ".join(
             f"{fmt} k {sum(res['b'][inp][str(i)][fmt]['k'] for i in res['layers']) / len(res['layers']):.4f} "

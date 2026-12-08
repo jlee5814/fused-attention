@@ -21,6 +21,26 @@ device's compute capability, and the copied file is loaded unchanged.
                      exponent for about 0.7% of blocks)
     nvfp4_port_round a PyTorch port of the quantize kernel SGLang's NVFP4 path calls,
                      then SGLang's own NVFP4KVQuantizeUtil.dequantize (its SM90 PyTorch path)
+    fp4_e4m3_block16_round
+                     SGLang PR 55684's --kv-cache-dtype fp4_e4m3_block16 (head c3faf96): E2M1
+                     values, one E4M3 scale per 16, no global scale. Quantize is a line by line
+                     transcription of the PR's Triton store kernel (fp4_quant_blocks with
+                     COMPRESSED_KV, then _store_fp4_row); dequantize is the PR's own
+                     dequantize_compressed_kv_fp4, executed from the vendored file.
+
+fp4_e4m3_block16 has the same layout as our kv4 (fused_attention/kv4.py): E2M1 codes, even
+element in the low nibble, one E4M3 scale byte per 16, 72 bytes per vector at d = 128.
+kv4 keeps codes and scales in one record per vector; SGLang keeps them in two buffers.
+Values differ from kv4 in two cases only. When amax / 6 is exactly halfway between two
+E4M3 values, kv4 takes the lower and the PR rounds to even. When a negative element rounds
+to zero, kv4 stores -0 (code 8) and the PR stores +0 (code 0). The PR multiplies amax by
+fp32(1/6) where kv4 divides by 6; on BF16 input both give the same E4M3 scale.
+
+The vendored files: quality/sglang_ref/fp4_compressed_kv_pr55684.py (the PR's new
+python/sglang/kernels/ops/quantization/fp4_compressed_kv.py, git blob 208447b) and
+quality/sglang_ref/fp4_fake_quant_pr55684.py (fp4_fake_quant.py at the PR head, git blob
+9db02a5, the pure PyTorch reference the PR's tests check the kernel against). The first
+imports triton, so on a Mac only its dequantize is extracted and run.
 
 Why the port: on SM90, NVFP4KVQuantizeUtil.quantize calls FlashInfer fp4_quantize,
 and FlashInfer 0.7.6 (and 0.7.5.post1, the version SGLang 063b1e1 pins) raises
@@ -45,6 +65,7 @@ and dtype. SGLang calls them on [tokens, heads, d]; blocks of 16 lie along d in
 both layouts, so the rounding of each vector is the same.
 """
 
+import ast
 import hashlib
 import importlib.util
 import pathlib
@@ -59,6 +80,11 @@ REF_SHA256 = "e98b485f3fe92340599f60059d77b0d2bd7b42545a6851b15ec4333aca49c108"
 REF_56225 = pathlib.Path(__file__).parent / "sglang_ref" / "kvfp4_tensor_pr56225.py"
 PR56225_HEAD = "28124eba46d6aa97fbd430c08f3cb56cc1277489"
 REF_56225_SHA256 = "c38b6ae400971b14f9211ff563cda351c0bd34472b14d339c8c607ac83f63aed"
+REF_55684 = pathlib.Path(__file__).parent / "sglang_ref" / "fp4_compressed_kv_pr55684.py"
+FAKE_55684 = pathlib.Path(__file__).parent / "sglang_ref" / "fp4_fake_quant_pr55684.py"
+PR55684_HEAD = "c3faf966ea0211568812bf50747f6ee01c2cdcde"
+REF_55684_SHA256 = "19d666ac2469c90a02cc207a03ea2d1fdcc7566f41d23c3c703fd2b0ea6802f4"
+FAKE_55684_SHA256 = "72770fc6635768f49d8c7dc53a053829a6a5e5acead41e555d22cbd385a4cdef"
 
 
 class _Platform:
@@ -193,3 +219,71 @@ def mx_scale_bytes(x, which="sg-mx"):
     one per block of 16: from SGLang main (sg-mx) or from PR 56225 (sg-mx-56225)."""
     util = {"sg-mx": MX16, "sg-mx-56225": MX16_56225}[which]
     return util.batched_quantize(_flat(x))[1]
+
+
+def _check_sha(path, sha256):
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest == sha256, f"{path} changed: {digest}"
+
+
+def _pr55684_dequantize():
+    """dequantize_compressed_kv_fp4 from the vendored PR file, run without importing triton:
+    the module level _E2M1_VALUES and the function are taken out with ast and executed
+    with only torch in scope. The code that runs is the PR's own."""
+    _check_sha(REF_55684, REF_55684_SHA256)
+    tree = ast.parse(REF_55684.read_text())
+    keep = [n for n in tree.body
+            if (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "_E2M1_VALUES" for t in n.targets))
+            or (isinstance(n, ast.FunctionDef) and n.name == "dequantize_compressed_kv_fp4")]
+    assert len(keep) == 2, "vendored PR 55684 file lacks _E2M1_VALUES or dequantize_compressed_kv_fp4"
+    scope = {"torch": torch}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), str(REF_55684), "exec"), scope)  # noqa: S102  pinned file
+    return scope["dequantize_compressed_kv_fp4"]
+
+
+def _load_fake_55684():
+    _check_sha(FAKE_55684, FAKE_55684_SHA256)
+    spec = importlib.util.spec_from_file_location("sglang_fp4_fake_quant_pr55684", FAKE_55684)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+PR55684_DEQUANTIZE = _pr55684_dequantize()
+FAKE_55684_MOD = _load_fake_55684()   # fake_quant_compressed_kv: the PR's PyTorch reference
+
+
+def fp4_e4m3_block16_quantize(t):
+    """[..., d] -> (codes uint8 [..., d/2], scale bytes uint8 [..., d/16]), the two buffers
+    PR 55684's _store_fp4_row writes. Line by line from fp4_quant_blocks (COMPRESSED_KV):
+
+        scale = min(max(amax * (1/6), 2^-9), 448) -> float8e4nv (round to nearest even)
+        s     = clamp(v / scale, -6, 6)                      (tl.div_rn: IEEE division)
+        q     = rint(|s| / step) * step * sign(s), step 0.5 below 2, 1 below 4, else 2
+        code  = magnitude index of q, | 8 when q < 0         (so -0 is stored as code 0)
+    """
+    d = t.shape[-1]
+    vb = t.float().unflatten(-1, (d // 16, 16))
+    amax = vb.abs().amax(-1)
+    scale = (amax * (1.0 / 6.0)).clamp(min=2.0**-9).clamp(max=448.0)
+    scale8 = _to_e4m3(scale)
+    scale = scale8.float().to(t.device)
+    s = (vb / scale[..., None]).clamp(min=-6.0).clamp(max=6.0)
+    mag = s.abs()
+    step = torch.where(mag < 2.0, 0.5, torch.where(mag < 4.0, 1.0, 2.0))
+    sgn = torch.where(s > 0, 1.0, torch.where(s < 0, -1.0, 0.0))
+    q = torch.round(mag / step) * step * sgn
+    a = q.abs()
+    m = torch.where(a < 2.0, a * 2.0, torch.where(a < 4.0, a + 2.0, a * 0.5 + 4.0))
+    code = (m.to(torch.int32) | torch.where(q < 0, 8, 0)).flatten(-2)
+    packed = (code[..., 0::2] | (code[..., 1::2] << 4)).to(torch.uint8)
+    return packed, scale8.view(torch.uint8).to(t.device)
+
+
+def fp4_e4m3_block16_round(x):
+    """Quantize, then the PR's dequantize. MPS has no float8 dtype, which the PR's
+    dequantize views the scales as, so on MPS both steps run on the CPU."""
+    if x.device.type == "mps":
+        return fp4_e4m3_block16_round(x.cpu()).to(x.device)
+    codes, scales = fp4_e4m3_block16_quantize(x)
+    return PR55684_DEQUANTIZE(codes, scales, x.dtype)
