@@ -1,0 +1,3278 @@
+{
+ "model": "Qwen/Qwen3-4B",
+ "length": 32768,
+ "windows": 0,
+ "data": {
+  "source": "recall",
+  "seed": 0,
+  "lookups": 32,
+  "records": 1987,
+  "tokens": 32759,
+  "context_tokens": 32245
+ },
+ "decode_faithful": false,
+ "env": {
+  "torch": "2.8.0+cu129",
+  "cuda": "12.9",
+  "transformers": "5.25.0",
+  "device": "NVIDIA H100 80GB HBM3",
+  "kv_quality_sha256": "52e311ed75e4d6b19b5d9b01f415b7f209ddcd827773596077d31c174e7d0727",
+  "sglang_sha": "063b1e1688358d467db17f20170ba4f0dd9c299b",
+  "sglang_ref_sha256": "e98b485f3fe92340599f60059d77b0d2bd7b42545a6851b15ec4333aca49c108",
+  "sglang_platform": "stub"
+ },
+ "formats": {
+  "bf16": {
+   "k": "none",
+   "v": "none",
+   "k_bits": 16,
+   "v_bits": 16,
+   "bytes_d128": 512
+  },
+  "kv4": {
+   "k": "kv4",
+   "v": "kv4",
+   "k_bits": 4.5,
+   "v_bits": 4.5,
+   "bytes_d128": 144
+  },
+  "k8v4": {
+   "k": "fp8",
+   "v": "kv4",
+   "k_bits": 8,
+   "v_bits": 4.5,
+   "bytes_d128": 200
+  },
+  "sg-mx": {
+   "k": "sgmx",
+   "v": "sgmx",
+   "k_bits": 4.5,
+   "v_bits": 4.5,
+   "bytes_d128": 144
+  },
+  "sg-nvfp4": {
+   "k": "sgnv",
+   "v": "sgnv",
+   "k_bits": 4.5,
+   "v_bits": 4.5,
+   "bytes_d128": 144
+  }
+ },
+ "recall": {
+  "bf16": {
+   "overall": {
+    "token_accuracy": 1.0,
+    "fully_correct": 1.0,
+    "mean_answer_nll": 0.0005604892977741915
+   },
+   "by_depth": {
+    "0 to 25%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.00018130441409880405
+    },
+    "25 to 50%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.00031571976522748457
+    },
+    "50 to 75%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.000898793560803135
+    },
+    "75 to 100%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.0008461394509673426
+    }
+   },
+   "lookups": [
+    {
+     "lookup": 0,
+     "record": 0,
+     "record_token": 0,
+     "answer_tokens": [
+      32494,
+      32495,
+      32496,
+      32497,
+      32498,
+      32499,
+      32500,
+      32501
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0003039419630113116
+    },
+    {
+     "lookup": 1,
+     "record": 64,
+     "record_token": 1040,
+     "answer_tokens": [
+      32337,
+      32338,
+      32339,
+      32340,
+      32341,
+      32342,
+      32343,
+      32344
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 7.605423240875098e-05
+    },
+    {
+     "lookup": 2,
+     "record": 128,
+     "record_token": 2084,
+     "answer_tokens": [
+      32669,
+      32670,
+      32671,
+      32672,
+      32673,
+      32674,
+      32675,
+      32676
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 6.38945153923487e-05
+    },
+    {
+     "lookup": 3,
+     "record": 192,
+     "record_token": 3127,
+     "answer_tokens": [
+      32636,
+      32637,
+      32638,
+      32639,
+      32640,
+      32641,
+      32642,
+      32643
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.000146025198262123
+    },
+    {
+     "lookup": 4,
+     "record": 256,
+     "record_token": 4167,
+     "answer_tokens": [
+      32368,
+      32369,
+      32370,
+      32371,
+      32372,
+      32373,
+      32374,
+      32375
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.000313501406708383
+    },
+    {
+     "lookup": 5,
+     "record": 320,
+     "record_token": 5208,
+     "answer_tokens": [
+      32352,
+      32353,
+      32354,
+      32355,
+      32356,
+      32357,
+      32358,
+      32359
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00014554813776612718
+    },
+    {
+     "lookup": 6,
+     "record": 384,
+     "record_token": 6248,
+     "answer_tokens": [
+      32542,
+      32543,
+      32544,
+      32545,
+      32546,
+      32547,
+      32548,
+      32549
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.000101564487010819
+    },
+    {
+     "lookup": 7,
+     "record": 448,
+     "record_token": 7287,
+     "answer_tokens": [
+      32383,
+      32384,
+      32385,
+      32386,
+      32387,
+      32388,
+      32389,
+      32390
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0002999053722305689
+    },
+    {
+     "lookup": 8,
+     "record": 513,
+     "record_token": 8345,
+     "answer_tokens": [
+      32750,
+      32751,
+      32752,
+      32753,
+      32754,
+      32755,
+      32756,
+      32757
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0003276700872447691
+    },
+    {
+     "lookup": 9,
+     "record": 577,
+     "record_token": 9380,
+     "answer_tokens": [
+      32417,
+      32418,
+      32419,
+      32420,
+      32421,
+      32422,
+      32423,
+      32424
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 2.2649597326562798e-05
+    },
+    {
+     "lookup": 10,
+     "record": 641,
+     "record_token": 10419,
+     "answer_tokens": [
+      32304,
+      32305,
+      32306,
+      32307,
+      32308,
+      32309,
+      32310,
+      32311
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00010132543104646174
+    },
+    {
+     "lookup": 11,
+     "record": 705,
+     "record_token": 11454,
+     "answer_tokens": [
+      32287,
+      32288,
+      32289,
+      32290,
+      32291,
+      32292,
+      32293,
+      32294
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0008228624300272713
+    },
+    {
+     "lookup": 12,
+     "record": 769,
+     "record_token": 12500,
+     "answer_tokens": [
+      32557,
+      32558,
+      32559,
+      32560,
+      32561,
+      32562,
+      32563,
+      32564
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0001827362603705751
+    },
+    {
+     "lookup": 13,
+     "record": 833,
+     "record_token": 13537,
+     "answer_tokens": [
+      32464,
+      32465,
+      32466,
+      32467,
+      32468,
+      32469,
+      32470,
+      32471
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00053251646568242
+    },
+    {
+     "lookup": 14,
+     "record": 897,
+     "record_token": 14577,
+     "answer_tokens": [
+      32605,
+      32606,
+      32607,
+      32608,
+      32609,
+      32610,
+      32611,
+      32612
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 5.9484407344712054e-05
+    },
+    {
+     "lookup": 15,
+     "record": 961,
+     "record_token": 15615,
+     "answer_tokens": [
+      32620,
+      32621,
+      32622,
+      32623,
+      32624,
+      32625,
+      32626,
+      32627
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0004765134427771045
+    },
+    {
+     "lookup": 16,
+     "record": 1025,
+     "record_token": 16652,
+     "answer_tokens": [
+      32400,
+      32401,
+      32402,
+      32403,
+      32404,
+      32405,
+      32406,
+      32407
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00010823766774592514
+    },
+    {
+     "lookup": 17,
+     "record": 1089,
+     "record_token": 17700,
+     "answer_tokens": [
+      32270,
+      32271,
+      32272,
+      32273,
+      32274,
+      32275,
+      32276,
+      32277
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0065916982530325186
+    },
+    {
+     "lookup": 18,
+     "record": 1153,
+     "record_token": 18737,
+     "answer_tokens": [
+      32734,
+      32735,
+      32736,
+      32737,
+      32738,
+      32739,
+      32740,
+      32741
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 4.184193078771159e-05
+    },
+    {
+     "lookup": 19,
+     "record": 1217,
+     "record_token": 19766,
+     "answer_tokens": [
+      32432,
+      32433,
+      32434,
+      32435,
+      32436,
+      32437,
+      32438,
+      32439
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 4.01733350372524e-05
+    },
+    {
+     "lookup": 20,
+     "record": 1281,
+     "record_token": 20809,
+     "answer_tokens": [
+      32573,
+      32574,
+      32575,
+      32576,
+      32577,
+      32578,
+      32579,
+      32580
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 8.988088302430697e-05
+    },
+    {
+     "lookup": 21,
+     "record": 1345,
+     "record_token": 21848,
+     "answer_tokens": [
+      32511,
+      32512,
+      32513,
+      32514,
+      32515,
+      32516,
+      32517,
+      32518
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00016438194370493875
+    },
+    {
+     "lookup": 22,
+     "record": 1409,
+     "record_token": 22890,
+     "answer_tokens": [
+      32479,
+      32480,
+      32481,
+      32482,
+      32483,
+      32484,
+      32485,
+      32486
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00011372271748655294
+    },
+    {
+     "lookup": 23,
+     "record": 1473,
+     "record_token": 23931,
+     "answer_tokens": [
+      32588,
+      32589,
+      32590,
+      32591,
+      32592,
+      32593,
+      32594,
+      32595
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 4.041175560587362e-05
+    },
+    {
+     "lookup": 24,
+     "record": 1538,
+     "record_token": 24971,
+     "answer_tokens": [
+      32685,
+      32686,
+      32687,
+      32688,
+      32689,
+      32690,
+      32691,
+      32692
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 3.099417563134921e-05
+    },
+    {
+     "lookup": 25,
+     "record": 1602,
+     "record_token": 26015,
+     "answer_tokens": [
+      32701,
+      32702,
+      32703,
+      32704,
+      32705,
+      32706,
+      32707,
+      32708
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 2.956355547212297e-05
+    },
+    {
+     "lookup": 26,
+     "record": 1666,
+     "record_token": 27043,
+     "answer_tokens": [
+      32253,
+      32254,
+      32255,
+      32256,
+      32257,
+      32258,
+      32259,
+      32260
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.005870588131074328
+    },
+    {
+     "lookup": 27,
+     "record": 1730,
+     "record_token": 28069,
+     "answer_tokens": [
+      32717,
+      32718,
+      32719,
+      32720,
+      32721,
+      32722,
+      32723,
+      32724
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 5.4716281482569684e-05
+    },
+    {
+     "lookup": 28,
+     "record": 1794,
+     "record_token": 29114,
+     "answer_tokens": [
+      32320,
+      32321,
+      32322,
+      32323,
+      32324,
+      32325,
+      32326,
+      32327
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0003841592138087435
+    },
+    {
+     "lookup": 29,
+     "record": 1858,
+     "record_token": 30158,
+     "answer_tokens": [
+      32527,
+      32528,
+      32529,
+      32530,
+      32531,
+      32532,
+      32533,
+      32534
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00010585472239199589
+    },
+    {
+     "lookup": 30,
+     "record": 1922,
+     "record_token": 31195,
+     "answer_tokens": [
+      32448,
+      32449,
+      32450,
+      32451,
+      32452,
+      32453,
+      32454,
+      32455
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 9.64382609254244e-05
+    },
+    {
+     "lookup": 31,
+     "record": 1986,
+     "record_token": 32229,
+     "answer_tokens": [
+      32653,
+      32654,
+      32655,
+      32656,
+      32657,
+      32658,
+      32659,
+      32660
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0001968012669522068
+    }
+   ]
+  },
+  "kv4": {
+   "overall": {
+    "token_accuracy": 0.99609375,
+    "fully_correct": 0.96875,
+    "mean_answer_nll": 0.1572720173041553
+   },
+   "by_depth": {
+    "0 to 25%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.1596534307709021
+    },
+    "25 to 50%": {
+     "lookups": 8,
+     "token_accuracy": 0.984375,
+     "fully_correct": 0.875,
+     "mean_answer_nll": 0.4560671483900478
+    },
+    "50 to 75%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.006558521482702417
+    },
+    "75 to 100%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.006808968572968865
+    }
+   },
+   "lookups": [
+    {
+     "lookup": 0,
+     "record": 0,
+     "record_token": 0,
+     "answer_tokens": [
+      32494,
+      32495,
+      32496,
+      32497,
+      32498,
+      32499,
+      32500,
+      32501
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.001272629591767327
+    },
+    {
+     "lookup": 1,
+     "record": 64,
+     "record_token": 1040,
+     "answer_tokens": [
+      32337,
+      32338,
+      32339,
+      32340,
+      32341,
+      32342,
+      32343,
+      32344
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.010654790770786349
+    },
+    {
+     "lookup": 2,
+     "record": 128,
+     "record_token": 2084,
+     "answer_tokens": [
+      32669,
+      32670,
+      32671,
+      32672,
+      32673,
+      32674,
+      32675,
+      32676
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 1.2542841470894928
+    },
+    {
+     "lookup": 3,
+     "record": 192,
+     "record_token": 3127,
+     "answer_tokens": [
+      32636,
+      32637,
+      32638,
+      32639,
+      32640,
+      32641,
+      32642,
+      32643
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0026661207748475135
+    },
+    {
+     "lookup": 4,
+     "record": 256,
+     "record_token": 4167,
+     "answer_tokens": [
+      32368,
+      32369,
+      32370,
+      32371,
+      32372,
+      32373,
+      32374,
+      32375
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0025492145869066007
+    },
+    {
+     "lookup": 5,
+     "record": 320,
+     "record_token": 5208,
+     "answer_tokens": [
+      32352,
+      32353,
+      32354,
+      32355,
+      32356,
+      32357,
+      32358,
+      32359
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.004347303511167411
+    },
+    {
+     "lookup": 6,
+     "record": 384,
+     "record_token": 6248,
+     "answer_tokens": [
+      32542,
+      32543,
+      32544,
+      32545,
+      32546,
+      32547,
+      32548,
+      32549
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00044485796706794645
+    },
+    {
+     "lookup": 7,
+     "record": 448,
+     "record_token": 7287,
+     "answer_tokens": [
+      32383,
+      32384,
+      32385,
+      32386,
+      32387,
+      32388,
+      32389,
+      32390
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0010083818751809304
+    },
+    {
+     "lookup": 8,
+     "record": 513,
+     "record_token": 8345,
+     "answer_tokens": [
+      32750,
+      32751,
+      32752,
+      32753,
+      32754,
+      32755,
+      32756,
+      32757
+     ],
+     "tokens": 8,
+     "correct_tokens": 7,
+     "fully_correct": false,
+     "nll": 3.6265860197636357
+    },
+    {
+     "lookup": 9,
+     "record": 577,
+     "record_token": 9380,
+     "answer_tokens": [
+      32417,
+      32418,
+      32419,
+      32420,
+      32421,
+      32422,
+      32423,
+      32424
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0005491531946972827
+    },
+    {
+     "lookup": 10,
+     "record": 641,
+     "record_token": 10419,
+     "answer_tokens": [
+      32304,
+      32305,
+      32306,
+      32307,
+      32308,
+      32309,
+      32310,
+      32311
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0015411439544550376
+    },
+    {
+     "lookup": 11,
+     "record": 705,
+     "record_token": 11454,
+     "answer_tokens": [
+      32287,
+      32288,
+      32289,
+      32290,
+      32291,
+      32292,
+      32293,
+      32294
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.005039049647166394
+    },
+    {
+     "lookup": 12,
+     "record": 769,
+     "record_token": 12500,
+     "answer_tokens": [
+      32557,
+      32558,
+      32559,
+      32560,
+      32561,
+      32562,
+      32563,
+      32564
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00039252558644875535
+    },
+    {
+     "lookup": 13,
+     "record": 833,
+     "record_token": 13537,
+     "answer_tokens": [
+      32464,
+      32465,
+      32466,
+      32467,
+      32468,
+      32469,
+      32470,
+      32471
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.012175657924672123
+    },
+    {
+     "lookup": 14,
+     "record": 897,
+     "record_token": 14577,
+     "answer_tokens": [
+      32605,
+      32606,
+      32607,
+      32608,
+      32609,
+      32610,
+      32611,
+      32612
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00025735729241205263
+    },
+    {
+     "lookup": 15,
+     "record": 961,
+     "record_token": 15615,
+     "answer_tokens": [
+      32620,
+      32621,
+      32622,
+      32623,
+      32624,
+      32625,
+      32626,
+      32627
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.001996279756895092
+    },
+    {
+     "lookup": 16,
+     "record": 1025,
+     "record_token": 16652,
+     "answer_tokens": [
+      32400,
+      32401,
+      32402,
+      32403,
+      32404,
+      32405,
+      32406,
+      32407
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00032816704333527014
+    },
+    {
+     "lookup": 17,
+     "record": 1089,
+     "record_token": 17700,
+     "answer_tokens": [
+      32270,
+      32271,
+      32272,
+      32273,
+      32274,
+      32275,
+      32276,
+      32277
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.043061282543931156
+    },
+    {
+     "lookup": 18,
+     "record": 1153,
+     "record_token": 18737,
+     "answer_tokens": [
+      32734,
+      32735,
+      32736,
+      32737,
+      32738,
+      32739,
+      32740,
+      32741
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0019260524099991017
+    },
+    {
+     "lookup": 19,
+     "record": 1217,
+     "record_token": 19766,
+     "answer_tokens": [
+      32432,
+      32433,
+      32434,
+      32435,
+      32436,
+      32437,
+      32438,
+      32439
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0011341057070239913
+    },
+    {
+     "lookup": 20,
+     "record": 1281,
+     "record_token": 20809,
+     "answer_tokens": [
+      32573,
+      32574,
+      32575,
+      32576,
+      32577,
+      32578,
+      32579,
+      32580
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0003257687567383982
+    },
+    {
+     "lookup": 21,
+     "record": 1345,
+     "record_token": 21848,
+     "answer_tokens": [
+      32511,
+      32512,
+      32513,
+      32514,
+      32515,
+      32516,
+      32517,
+      32518
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0012225544114699005
+    },
+    {
+     "lookup": 22,
+     "record": 1409,
+     "record_token": 22890,
+     "answer_tokens": [
+      32479,
+      32480,
+      32481,
+      32482,
+      32483,
+      32484,
+      32485,
+      32486
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.004103215009308769
+    },
+    {
+     "lookup": 23,
+     "record": 1473,
+     "record_token": 23931,
+     "answer_tokens": [
+      32588,
+      32589,
+      32590,
+      32591,
+      32592,
+      32593,
+      32594,
+      32595
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00036702597981275176
+    },
+    {
+     "lookup": 24,
+     "record": 1538,
+     "record_token": 24971,
+     "answer_tokens": [
+      32685,
+      32686,
+      32687,
+      32688,
+      32689,
+      32690,
+      32691,
+      32692
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0006666894151976521
+    },
+    {
+     "lookup": 25,
+     "record": 1602,
+     "record_token": 26015,
+     "answer_tokens": [
+      32701,
+      32702,
+      32703,
+      32704,
+      32705,
+      32706,
+      32707,
+      32708
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00010263654257869348
+    },
+    {
+     "lookup": 26,
+     "record": 1666,
+     "record_token": 27043,
+     "answer_tokens": [
+      32253,
+      32254,
+      32255,
+      32256,
+      32257,
+      32258,
+      32259,
+      32260
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.03445463957177708
+    },
+    {
+     "lookup": 27,
+     "record": 1730,
+     "record_token": 28069,
+     "answer_tokens": [
+      32717,
+      32718,
+      32719,
+      32720,
+      32721,
+      32722,
+      32723,
+      32724
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00038430322410931694
+    },
+    {
+     "lookup": 28,
+     "record": 1794,
+     "record_token": 29114,
+     "answer_tokens": [
+      32320,
+      32321,
+      32322,
+      32323,
+      32324,
+      32325,
+      32326,
+      32327
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.015277447459084215
+    },
+    {
+     "lookup": 29,
+     "record": 1858,
+     "record_token": 30158,
+     "answer_tokens": [
+      32527,
+      32528,
+      32529,
+      32530,
+      32531,
+      32532,
+      32533,
+      32534
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0009723543189466
+    },
+    {
+     "lookup": 30,
+     "record": 1922,
+     "record_token": 31195,
+     "answer_tokens": [
+      32448,
+      32449,
+      32450,
+      32451,
+      32452,
+      32453,
+      32454,
+      32455
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0020868400470135384
+    },
+    {
+     "lookup": 31,
+     "record": 1986,
+     "record_token": 32229,
+     "answer_tokens": [
+      32653,
+      32654,
+      32655,
+      32656,
+      32657,
+      32658,
+      32659,
+      32660
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0005268380050438282
+    }
+   ]
+  },
+  "k8v4": {
+   "overall": {
+    "token_accuracy": 1.0,
+    "fully_correct": 1.0,
+    "mean_answer_nll": 0.0013652045942551538
+   },
+   "by_depth": {
+    "0 to 25%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.00039297182725306357
+    },
+    "25 to 50%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.000993439986469724
+    },
+    "50 to 75%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.0028693582692511654
+    },
+    "75 to 100%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.0012050482940466622
+    }
+   },
+   "lookups": [
+    {
+     "lookup": 0,
+     "record": 0,
+     "record_token": 0,
+     "answer_tokens": [
+      32494,
+      32495,
+      32496,
+      32497,
+      32498,
+      32499,
+      32500,
+      32501
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0005053389744489323
+    },
+    {
+     "lookup": 1,
+     "record": 64,
+     "record_token": 1040,
+     "answer_tokens": [
+      32337,
+      32338,
+      32339,
+      32340,
+      32341,
+      32342,
+      32343,
+      32344
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00020575012558765593
+    },
+    {
+     "lookup": 2,
+     "record": 128,
+     "record_token": 2084,
+     "answer_tokens": [
+      32669,
+      32670,
+      32671,
+      32672,
+      32673,
+      32674,
+      32675,
+      32676
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00037580492528377363
+    },
+    {
+     "lookup": 3,
+     "record": 192,
+     "record_token": 3127,
+     "answer_tokens": [
+      32636,
+      32637,
+      32638,
+      32639,
+      32640,
+      32641,
+      32642,
+      32643
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0005420848256108002
+    },
+    {
+     "lookup": 4,
+     "record": 256,
+     "record_token": 4167,
+     "answer_tokens": [
+      32368,
+      32369,
+      32370,
+      32371,
+      32372,
+      32373,
+      32374,
+      32375
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0004989774161003879
+    },
+    {
+     "lookup": 5,
+     "record": 320,
+     "record_token": 5208,
+     "answer_tokens": [
+      32352,
+      32353,
+      32354,
+      32355,
+      32356,
+      32357,
+      32358,
+      32359
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00048024845727923093
+    },
+    {
+     "lookup": 6,
+     "record": 384,
+     "record_token": 6248,
+     "answer_tokens": [
+      32542,
+      32543,
+      32544,
+      32545,
+      32546,
+      32547,
+      32548,
+      32549
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 8.416074581418798e-05
+    },
+    {
+     "lookup": 7,
+     "record": 448,
+     "record_token": 7287,
+     "answer_tokens": [
+      32383,
+      32384,
+      32385,
+      32386,
+      32387,
+      32388,
+      32389,
+      32390
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0004514091478995397
+    },
+    {
+     "lookup": 8,
+     "record": 513,
+     "record_token": 8345,
+     "answer_tokens": [
+      32750,
+      32751,
+      32752,
+      32753,
+      32754,
+      32755,
+      32756,
+      32757
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00015150911303862813
+    },
+    {
+     "lookup": 9,
+     "record": 577,
+     "record_token": 9380,
+     "answer_tokens": [
+      32417,
+      32418,
+      32419,
+      32420,
+      32421,
+      32422,
+      32423,
+      32424
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 7.641203211505854e-05
+    },
+    {
+     "lookup": 10,
+     "record": 641,
+     "record_token": 10419,
+     "answer_tokens": [
+      32304,
+      32305,
+      32306,
+      32307,
+      32308,
+      32309,
+      32310,
+      32311
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00045652876997337444
+    },
+    {
+     "lookup": 11,
+     "record": 705,
+     "record_token": 11454,
+     "answer_tokens": [
+      32287,
+      32288,
+      32289,
+      32290,
+      32291,
+      32292,
+      32293,
+      32294
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.002035969269400084
+    },
+    {
+     "lookup": 12,
+     "record": 769,
+     "record_token": 12500,
+     "answer_tokens": [
+      32557,
+      32558,
+      32559,
+      32560,
+      32561,
+      32562,
+      32563,
+      32564
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.000450670178679502
+    },
+    {
+     "lookup": 13,
+     "record": 833,
+     "record_token": 13537,
+     "answer_tokens": [
+      32464,
+      32465,
+      32466,
+      32467,
+      32468,
+      32469,
+      32470,
+      32471
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.002754368764726678
+    },
+    {
+     "lookup": 14,
+     "record": 897,
+     "record_token": 14577,
+     "answer_tokens": [
+      32605,
+      32606,
+      32607,
+      32608,
+      32609,
+      32610,
+      32611,
+      32612
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 7.65310641384076e-05
+    },
+    {
+     "lookup": 15,
+     "record": 961,
+     "record_token": 15615,
+     "answer_tokens": [
+      32620,
+      32621,
+      32622,
+      32623,
+      32624,
+      32625,
+      32626,
+      32627
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00194553069968606
+    },
+    {
+     "lookup": 16,
+     "record": 1025,
+     "record_token": 16652,
+     "answer_tokens": [
+      32400,
+      32401,
+      32402,
+      32403,
+      32404,
+      32405,
+      32406,
+      32407
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00023506737102252373
+    },
+    {
+     "lookup": 17,
+     "record": 1089,
+     "record_token": 17700,
+     "answer_tokens": [
+      32270,
+      32271,
+      32272,
+      32273,
+      32274,
+      32275,
+      32276,
+      32277
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.021126767755049514
+    },
+    {
+     "lookup": 18,
+     "record": 1153,
+     "record_token": 18737,
+     "answer_tokens": [
+      32734,
+      32735,
+      32736,
+      32737,
+      32738,
+      32739,
+      32740,
+      32741
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00013303285891197447
+    },
+    {
+     "lookup": 19,
+     "record": 1217,
+     "record_token": 19766,
+     "answer_tokens": [
+      32432,
+      32433,
+      32434,
+      32435,
+      32436,
+      32437,
+      32438,
+      32439
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00015473132543775137
+    },
+    {
+     "lookup": 20,
+     "record": 1281,
+     "record_token": 20809,
+     "answer_tokens": [
+      32573,
+      32574,
+      32575,
+      32576,
+      32577,
+      32578,
+      32579,
+      32580
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00018440487212956214
+    },
+    {
+     "lookup": 21,
+     "record": 1345,
+     "record_token": 21848,
+     "answer_tokens": [
+      32511,
+      32512,
+      32513,
+      32514,
+      32515,
+      32516,
+      32517,
+      32518
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0006429842260331498
+    },
+    {
+     "lookup": 22,
+     "record": 1409,
+     "record_token": 22890,
+     "answer_tokens": [
+      32479,
+      32480,
+      32481,
+      32482,
+      32483,
+      32484,
+      32485,
+      32486
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00033649802026047837
+    },
+    {
+     "lookup": 23,
+     "record": 1473,
+     "record_token": 23931,
+     "answer_tokens": [
+      32588,
+      32589,
+      32590,
+      32591,
+      32592,
+      32593,
+      32594,
+      32595
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00014137972516437003
+    },
+    {
+     "lookup": 24,
+     "record": 1538,
+     "record_token": 24971,
+     "answer_tokens": [
+      32685,
+      32686,
+      32687,
+      32688,
+      32689,
+      32690,
+      32691,
+      32692
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00014864819684135
+    },
+    {
+     "lookup": 25,
+     "record": 1602,
+     "record_token": 26015,
+     "answer_tokens": [
+      32701,
+      32702,
+      32703,
+      32704,
+      32705,
+      32706,
+      32707,
+      32708
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 5.0544014072784194e-05
+    },
+    {
+     "lookup": 26,
+     "record": 1666,
+     "record_token": 27043,
+     "answer_tokens": [
+      32253,
+      32254,
+      32255,
+      32256,
+      32257,
+      32258,
+      32259,
+      32260
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.007916724520327989
+    },
+    {
+     "lookup": 27,
+     "record": 1730,
+     "record_token": 28069,
+     "answer_tokens": [
+      32717,
+      32718,
+      32719,
+      32720,
+      32721,
+      32722,
+      32723,
+      32724
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 8.594816779350367e-05
+    },
+    {
+     "lookup": 28,
+     "record": 1794,
+     "record_token": 29114,
+     "answer_tokens": [
+      32320,
+      32321,
+      32322,
+      32323,
+      32324,
+      32325,
+      32326,
+      32327
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0007894611571828136
+    },
+    {
+     "lookup": 29,
+     "record": 1858,
+     "record_token": 30158,
+     "answer_tokens": [
+      32527,
+      32528,
+      32529,
+      32530,
+      32531,
+      32532,
+      32533,
+      32534
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00022064525137466262
+    },
+    {
+     "lookup": 30,
+     "record": 1922,
+     "record_token": 31195,
+     "answer_tokens": [
+      32448,
+      32449,
+      32450,
+      32451,
+      32452,
+      32453,
+      32454,
+      32455
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00020944135258105234
+    },
+    {
+     "lookup": 31,
+     "record": 1986,
+     "record_token": 32229,
+     "answer_tokens": [
+      32653,
+      32654,
+      32655,
+      32656,
+      32657,
+      32658,
+      32659,
+      32660
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00021897369219914253
+    }
+   ]
+  },
+  "sg-mx": {
+   "overall": {
+    "token_accuracy": 0.12890625,
+    "fully_correct": 0.0,
+    "mean_answer_nll": 18.714885137975216
+   },
+   "by_depth": {
+    "0 to 25%": {
+     "lookups": 8,
+     "token_accuracy": 0.09375,
+     "fully_correct": 0.0,
+     "mean_answer_nll": 18.89990657567978
+    },
+    "25 to 50%": {
+     "lookups": 8,
+     "token_accuracy": 0.078125,
+     "fully_correct": 0.0,
+     "mean_answer_nll": 19.46315859258175
+    },
+    "50 to 75%": {
+     "lookups": 8,
+     "token_accuracy": 0.203125,
+     "fully_correct": 0.0,
+     "mean_answer_nll": 18.16590641438961
+    },
+    "75 to 100%": {
+     "lookups": 8,
+     "token_accuracy": 0.140625,
+     "fully_correct": 0.0,
+     "mean_answer_nll": 18.330568969249725
+    }
+   },
+   "lookups": [
+    {
+     "lookup": 0,
+     "record": 0,
+     "record_token": 0,
+     "answer_tokens": [
+      32494,
+      32495,
+      32496,
+      32497,
+      32498,
+      32499,
+      32500,
+      32501
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 18.794970631599426
+    },
+    {
+     "lookup": 1,
+     "record": 64,
+     "record_token": 1040,
+     "answer_tokens": [
+      32337,
+      32338,
+      32339,
+      32340,
+      32341,
+      32342,
+      32343,
+      32344
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 18.275659918785095
+    },
+    {
+     "lookup": 2,
+     "record": 128,
+     "record_token": 2084,
+     "answer_tokens": [
+      32669,
+      32670,
+      32671,
+      32672,
+      32673,
+      32674,
+      32675,
+      32676
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 20.58789086341858
+    },
+    {
+     "lookup": 3,
+     "record": 192,
+     "record_token": 3127,
+     "answer_tokens": [
+      32636,
+      32637,
+      32638,
+      32639,
+      32640,
+      32641,
+      32642,
+      32643
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 18.023520469665527
+    },
+    {
+     "lookup": 4,
+     "record": 256,
+     "record_token": 4167,
+     "answer_tokens": [
+      32368,
+      32369,
+      32370,
+      32371,
+      32372,
+      32373,
+      32374,
+      32375
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 19.938801288604736
+    },
+    {
+     "lookup": 5,
+     "record": 320,
+     "record_token": 5208,
+     "answer_tokens": [
+      32352,
+      32353,
+      32354,
+      32355,
+      32356,
+      32357,
+      32358,
+      32359
+     ],
+     "tokens": 8,
+     "correct_tokens": 2,
+     "fully_correct": false,
+     "nll": 18.859395146369934
+    },
+    {
+     "lookup": 6,
+     "record": 384,
+     "record_token": 6248,
+     "answer_tokens": [
+      32542,
+      32543,
+      32544,
+      32545,
+      32546,
+      32547,
+      32548,
+      32549
+     ],
+     "tokens": 8,
+     "correct_tokens": 2,
+     "fully_correct": false,
+     "nll": 17.30571758747101
+    },
+    {
+     "lookup": 7,
+     "record": 448,
+     "record_token": 7287,
+     "answer_tokens": [
+      32383,
+      32384,
+      32385,
+      32386,
+      32387,
+      32388,
+      32389,
+      32390
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 19.413296699523926
+    },
+    {
+     "lookup": 8,
+     "record": 513,
+     "record_token": 8345,
+     "answer_tokens": [
+      32750,
+      32751,
+      32752,
+      32753,
+      32754,
+      32755,
+      32756,
+      32757
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 19.112380146980286
+    },
+    {
+     "lookup": 9,
+     "record": 577,
+     "record_token": 9380,
+     "answer_tokens": [
+      32417,
+      32418,
+      32419,
+      32420,
+      32421,
+      32422,
+      32423,
+      32424
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 21.275816202163696
+    },
+    {
+     "lookup": 10,
+     "record": 641,
+     "record_token": 10419,
+     "answer_tokens": [
+      32304,
+      32305,
+      32306,
+      32307,
+      32308,
+      32309,
+      32310,
+      32311
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 20.053300857543945
+    },
+    {
+     "lookup": 11,
+     "record": 705,
+     "record_token": 11454,
+     "answer_tokens": [
+      32287,
+      32288,
+      32289,
+      32290,
+      32291,
+      32292,
+      32293,
+      32294
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 18.200695395469666
+    },
+    {
+     "lookup": 12,
+     "record": 769,
+     "record_token": 12500,
+     "answer_tokens": [
+      32557,
+      32558,
+      32559,
+      32560,
+      32561,
+      32562,
+      32563,
+      32564
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 18.10442352294922
+    },
+    {
+     "lookup": 13,
+     "record": 833,
+     "record_token": 13537,
+     "answer_tokens": [
+      32464,
+      32465,
+      32466,
+      32467,
+      32468,
+      32469,
+      32470,
+      32471
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 19.056856632232666
+    },
+    {
+     "lookup": 14,
+     "record": 897,
+     "record_token": 14577,
+     "answer_tokens": [
+      32605,
+      32606,
+      32607,
+      32608,
+      32609,
+      32610,
+      32611,
+      32612
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 18.556379437446594
+    },
+    {
+     "lookup": 15,
+     "record": 961,
+     "record_token": 15615,
+     "answer_tokens": [
+      32620,
+      32621,
+      32622,
+      32623,
+      32624,
+      32625,
+      32626,
+      32627
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 21.34541654586792
+    },
+    {
+     "lookup": 16,
+     "record": 1025,
+     "record_token": 16652,
+     "answer_tokens": [
+      32400,
+      32401,
+      32402,
+      32403,
+      32404,
+      32405,
+      32406,
+      32407
+     ],
+     "tokens": 8,
+     "correct_tokens": 4,
+     "fully_correct": false,
+     "nll": 15.301453471183777
+    },
+    {
+     "lookup": 17,
+     "record": 1089,
+     "record_token": 17700,
+     "answer_tokens": [
+      32270,
+      32271,
+      32272,
+      32273,
+      32274,
+      32275,
+      32276,
+      32277
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 18.127230048179626
+    },
+    {
+     "lookup": 18,
+     "record": 1153,
+     "record_token": 18737,
+     "answer_tokens": [
+      32734,
+      32735,
+      32736,
+      32737,
+      32738,
+      32739,
+      32740,
+      32741
+     ],
+     "tokens": 8,
+     "correct_tokens": 2,
+     "fully_correct": false,
+     "nll": 17.677019715309143
+    },
+    {
+     "lookup": 19,
+     "record": 1217,
+     "record_token": 19766,
+     "answer_tokens": [
+      32432,
+      32433,
+      32434,
+      32435,
+      32436,
+      32437,
+      32438,
+      32439
+     ],
+     "tokens": 8,
+     "correct_tokens": 2,
+     "fully_correct": false,
+     "nll": 18.59578788280487
+    },
+    {
+     "lookup": 20,
+     "record": 1281,
+     "record_token": 20809,
+     "answer_tokens": [
+      32573,
+      32574,
+      32575,
+      32576,
+      32577,
+      32578,
+      32579,
+      32580
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 19.283971428871155
+    },
+    {
+     "lookup": 21,
+     "record": 1345,
+     "record_token": 21848,
+     "answer_tokens": [
+      32511,
+      32512,
+      32513,
+      32514,
+      32515,
+      32516,
+      32517,
+      32518
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 19.624409675598145
+    },
+    {
+     "lookup": 22,
+     "record": 1409,
+     "record_token": 22890,
+     "answer_tokens": [
+      32479,
+      32480,
+      32481,
+      32482,
+      32483,
+      32484,
+      32485,
+      32486
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 19.008742570877075
+    },
+    {
+     "lookup": 23,
+     "record": 1473,
+     "record_token": 23931,
+     "answer_tokens": [
+      32588,
+      32589,
+      32590,
+      32591,
+      32592,
+      32593,
+      32594,
+      32595
+     ],
+     "tokens": 8,
+     "correct_tokens": 3,
+     "fully_correct": false,
+     "nll": 17.70863652229309
+    },
+    {
+     "lookup": 24,
+     "record": 1538,
+     "record_token": 24971,
+     "answer_tokens": [
+      32685,
+      32686,
+      32687,
+      32688,
+      32689,
+      32690,
+      32691,
+      32692
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 19.216321229934692
+    },
+    {
+     "lookup": 25,
+     "record": 1602,
+     "record_token": 26015,
+     "answer_tokens": [
+      32701,
+      32702,
+      32703,
+      32704,
+      32705,
+      32706,
+      32707,
+      32708
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 17.32913649082184
+    },
+    {
+     "lookup": 26,
+     "record": 1666,
+     "record_token": 27043,
+     "answer_tokens": [
+      32253,
+      32254,
+      32255,
+      32256,
+      32257,
+      32258,
+      32259,
+      32260
+     ],
+     "tokens": 8,
+     "correct_tokens": 2,
+     "fully_correct": false,
+     "nll": 17.21184277534485
+    },
+    {
+     "lookup": 27,
+     "record": 1730,
+     "record_token": 28069,
+     "answer_tokens": [
+      32717,
+      32718,
+      32719,
+      32720,
+      32721,
+      32722,
+      32723,
+      32724
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 22.008355379104614
+    },
+    {
+     "lookup": 28,
+     "record": 1794,
+     "record_token": 29114,
+     "answer_tokens": [
+      32320,
+      32321,
+      32322,
+      32323,
+      32324,
+      32325,
+      32326,
+      32327
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 21.720001935958862
+    },
+    {
+     "lookup": 29,
+     "record": 1858,
+     "record_token": 30158,
+     "answer_tokens": [
+      32527,
+      32528,
+      32529,
+      32530,
+      32531,
+      32532,
+      32533,
+      32534
+     ],
+     "tokens": 8,
+     "correct_tokens": 0,
+     "fully_correct": false,
+     "nll": 19.26248288154602
+    },
+    {
+     "lookup": 30,
+     "record": 1922,
+     "record_token": 31195,
+     "answer_tokens": [
+      32448,
+      32449,
+      32450,
+      32451,
+      32452,
+      32453,
+      32454,
+      32455
+     ],
+     "tokens": 8,
+     "correct_tokens": 1,
+     "fully_correct": false,
+     "nll": 16.703019499778748
+    },
+    {
+     "lookup": 31,
+     "record": 1986,
+     "record_token": 32229,
+     "answer_tokens": [
+      32653,
+      32654,
+      32655,
+      32656,
+      32657,
+      32658,
+      32659,
+      32660
+     ],
+     "tokens": 8,
+     "correct_tokens": 5,
+     "fully_correct": false,
+     "nll": 13.193391561508179
+    }
+   ]
+  },
+  "sg-nvfp4": {
+   "overall": {
+    "token_accuracy": 0.99609375,
+    "fully_correct": 0.96875,
+    "mean_answer_nll": 0.16780122062506297
+   },
+   "by_depth": {
+    "0 to 25%": {
+     "lookups": 8,
+     "token_accuracy": 0.984375,
+     "fully_correct": 0.875,
+     "mean_answer_nll": 0.5856152487220783
+    },
+    "25 to 50%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.011208560115669286
+    },
+    "50 to 75%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.07066131123079344
+    },
+    "75 to 100%": {
+     "lookups": 8,
+     "token_accuracy": 1.0,
+     "fully_correct": 1.0,
+     "mean_answer_nll": 0.0037197624317109046
+    }
+   },
+   "lookups": [
+    {
+     "lookup": 0,
+     "record": 0,
+     "record_token": 0,
+     "answer_tokens": [
+      32494,
+      32495,
+      32496,
+      32497,
+      32498,
+      32499,
+      32500,
+      32501
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0006853838776805787
+    },
+    {
+     "lookup": 1,
+     "record": 64,
+     "record_token": 1040,
+     "answer_tokens": [
+      32337,
+      32338,
+      32339,
+      32340,
+      32341,
+      32342,
+      32343,
+      32344
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0010530624713283032
+    },
+    {
+     "lookup": 2,
+     "record": 128,
+     "record_token": 2084,
+     "answer_tokens": [
+      32669,
+      32670,
+      32671,
+      32672,
+      32673,
+      32674,
+      32675,
+      32676
+     ],
+     "tokens": 8,
+     "correct_tokens": 7,
+     "fully_correct": false,
+     "nll": 4.675769911033967
+    },
+    {
+     "lookup": 3,
+     "record": 192,
+     "record_token": 3127,
+     "answer_tokens": [
+      32636,
+      32637,
+      32638,
+      32639,
+      32640,
+      32641,
+      32642,
+      32643
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.004213777821860276
+    },
+    {
+     "lookup": 4,
+     "record": 256,
+     "record_token": 4167,
+     "answer_tokens": [
+      32368,
+      32369,
+      32370,
+      32371,
+      32372,
+      32373,
+      32374,
+      32375
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0008617339344709762
+    },
+    {
+     "lookup": 5,
+     "record": 320,
+     "record_token": 5208,
+     "answer_tokens": [
+      32352,
+      32353,
+      32354,
+      32355,
+      32356,
+      32357,
+      32358,
+      32359
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0018352042534388602
+    },
+    {
+     "lookup": 6,
+     "record": 384,
+     "record_token": 6248,
+     "answer_tokens": [
+      32542,
+      32543,
+      32544,
+      32545,
+      32546,
+      32547,
+      32548,
+      32549
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.000356649089894745
+    },
+    {
+     "lookup": 7,
+     "record": 448,
+     "record_token": 7287,
+     "answer_tokens": [
+      32383,
+      32384,
+      32385,
+      32386,
+      32387,
+      32388,
+      32389,
+      32390
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00014626729398514726
+    },
+    {
+     "lookup": 8,
+     "record": 513,
+     "record_token": 8345,
+     "answer_tokens": [
+      32750,
+      32751,
+      32752,
+      32753,
+      32754,
+      32755,
+      32756,
+      32757
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.021827129579833127
+    },
+    {
+     "lookup": 9,
+     "record": 577,
+     "record_token": 9380,
+     "answer_tokens": [
+      32417,
+      32418,
+      32419,
+      32420,
+      32421,
+      32422,
+      32423,
+      32424
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.01368381235988636
+    },
+    {
+     "lookup": 10,
+     "record": 641,
+     "record_token": 10419,
+     "answer_tokens": [
+      32304,
+      32305,
+      32306,
+      32307,
+      32308,
+      32309,
+      32310,
+      32311
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0004420829409355065
+    },
+    {
+     "lookup": 11,
+     "record": 705,
+     "record_token": 11454,
+     "answer_tokens": [
+      32287,
+      32288,
+      32289,
+      32290,
+      32291,
+      32292,
+      32293,
+      32294
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0016257207821581687
+    },
+    {
+     "lookup": 12,
+     "record": 769,
+     "record_token": 12500,
+     "answer_tokens": [
+      32557,
+      32558,
+      32559,
+      32560,
+      32561,
+      32562,
+      32563,
+      32564
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0013624318457914342
+    },
+    {
+     "lookup": 13,
+     "record": 833,
+     "record_token": 13537,
+     "answer_tokens": [
+      32464,
+      32465,
+      32466,
+      32467,
+      32468,
+      32469,
+      32470,
+      32471
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.04501045687175065
+    },
+    {
+     "lookup": 14,
+     "record": 897,
+     "record_token": 14577,
+     "answer_tokens": [
+      32605,
+      32606,
+      32607,
+      32608,
+      32609,
+      32610,
+      32611,
+      32612
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00030096712220029076
+    },
+    {
+     "lookup": 15,
+     "record": 961,
+     "record_token": 15615,
+     "answer_tokens": [
+      32620,
+      32621,
+      32622,
+      32623,
+      32624,
+      32625,
+      32626,
+      32627
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.005415879422798753
+    },
+    {
+     "lookup": 16,
+     "record": 1025,
+     "record_token": 16652,
+     "answer_tokens": [
+      32400,
+      32401,
+      32402,
+      32403,
+      32404,
+      32405,
+      32406,
+      32407
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00055496511504316
+    },
+    {
+     "lookup": 17,
+     "record": 1089,
+     "record_token": 17700,
+     "answer_tokens": [
+      32270,
+      32271,
+      32272,
+      32273,
+      32274,
+      32275,
+      32276,
+      32277
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.002944452171504963
+    },
+    {
+     "lookup": 18,
+     "record": 1153,
+     "record_token": 18737,
+     "answer_tokens": [
+      32734,
+      32735,
+      32736,
+      32737,
+      32738,
+      32739,
+      32740,
+      32741
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.5595651267176436
+    },
+    {
+     "lookup": 19,
+     "record": 1217,
+     "record_token": 19766,
+     "answer_tokens": [
+      32432,
+      32433,
+      32434,
+      32435,
+      32436,
+      32437,
+      32438,
+      32439
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0003188734169725649
+    },
+    {
+     "lookup": 20,
+     "record": 1281,
+     "record_token": 20809,
+     "answer_tokens": [
+      32573,
+      32574,
+      32575,
+      32576,
+      32577,
+      32578,
+      32579,
+      32580
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.000505840080904818
+    },
+    {
+     "lookup": 21,
+     "record": 1345,
+     "record_token": 21848,
+     "answer_tokens": [
+      32511,
+      32512,
+      32513,
+      32514,
+      32515,
+      32516,
+      32517,
+      32518
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0002454364623645233
+    },
+    {
+     "lookup": 22,
+     "record": 1409,
+     "record_token": 22890,
+     "answer_tokens": [
+      32479,
+      32480,
+      32481,
+      32482,
+      32483,
+      32484,
+      32485,
+      32486
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0008191712133793771
+    },
+    {
+     "lookup": 23,
+     "record": 1473,
+     "record_token": 23931,
+     "answer_tokens": [
+      32588,
+      32589,
+      32590,
+      32591,
+      32592,
+      32593,
+      32594,
+      32595
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00033662466853456863
+    },
+    {
+     "lookup": 24,
+     "record": 1538,
+     "record_token": 24971,
+     "answer_tokens": [
+      32685,
+      32686,
+      32687,
+      32688,
+      32689,
+      32690,
+      32691,
+      32692
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0003695052666614629
+    },
+    {
+     "lookup": 25,
+     "record": 1602,
+     "record_token": 26015,
+     "answer_tokens": [
+      32701,
+      32702,
+      32703,
+      32704,
+      32705,
+      32706,
+      32707,
+      32708
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00010239764367270254
+    },
+    {
+     "lookup": 26,
+     "record": 1666,
+     "record_token": 27043,
+     "answer_tokens": [
+      32253,
+      32254,
+      32255,
+      32256,
+      32257,
+      32258,
+      32259,
+      32260
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.013032313795520167
+    },
+    {
+     "lookup": 27,
+     "record": 1730,
+     "record_token": 28069,
+     "answer_tokens": [
+      32717,
+      32718,
+      32719,
+      32720,
+      32721,
+      32722,
+      32723,
+      32724
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.00039905960011310526
+    },
+    {
+     "lookup": 28,
+     "record": 1794,
+     "record_token": 29114,
+     "answer_tokens": [
+      32320,
+      32321,
+      32322,
+      32323,
+      32324,
+      32325,
+      32326,
+      32327
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.013835451813065447
+    },
+    {
+     "lookup": 29,
+     "record": 1858,
+     "record_token": 30158,
+     "answer_tokens": [
+      32527,
+      32528,
+      32529,
+      32530,
+      32531,
+      32532,
+      32533,
+      32534
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0006999348404406192
+    },
+    {
+     "lookup": 30,
+     "record": 1922,
+     "record_token": 31195,
+     "answer_tokens": [
+      32448,
+      32449,
+      32450,
+      32451,
+      32452,
+      32453,
+      32454,
+      32455
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0008197932911571115
+    },
+    {
+     "lookup": 31,
+     "record": 1986,
+     "record_token": 32229,
+     "answer_tokens": [
+      32653,
+      32654,
+      32655,
+      32656,
+      32657,
+      32658,
+      32659,
+      32660
+     ],
+     "tokens": 8,
+     "correct_tokens": 8,
+     "fully_correct": true,
+     "nll": 0.0004996432030566211
+    }
+   ]
+  }
+ }
+}

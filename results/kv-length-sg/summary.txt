@@ -1,0 +1,52 @@
+Test A: NLL per token against bf16, paired by window (same tokens), in nats
+mean and standard error over windows; positive means the format loses
+model                               bucket win    tokens bf16 NLL       kv4 minus bf16      k8v4 minus bf16     sg-mx minus bf16  sg-nvfp4 minus bf16
+microsoft/Phi-4-mini-instruct @ 65536     0 to 2k  16     32752   2.8601   +0.0466 ±   0.0031   +0.0084 ±   0.0018   +0.1100 ±   0.0041   +0.0471 ±   0.0028
+microsoft/Phi-4-mini-instruct @ 65536    2k to 8k  16     98304   2.7648   +0.0593 ±   0.0018   +0.0113 ±   0.0005   +0.1270 ±   0.0034   +0.0598 ±   0.0009
+microsoft/Phi-4-mini-instruct @ 65536   8k to 32k  16    393216   2.7160   +0.0817 ±   0.0021   +0.0220 ±   0.0007   +0.2342 ±   0.0050   +0.0806 ±   0.0020
+microsoft/Phi-4-mini-instruct @ 65536  32k to 64k  16    524288   2.6734   +0.0908 ±   0.0019   +0.0327 ±   0.0010   +0.3574 ±   0.0092   +0.0911 ±   0.0020
+                               whole window perplexity: bf16 14.936  kv4 16.230  k8v4 15.328  sg-mx 19.800  sg-nvfp4 16.227
+Qwen/Qwen3-0.6B @ 32768            0 to 2k  16     32752   3.3857   +0.3625 ±   0.0126   +0.0125 ±   0.0020   +0.5263 ±   0.0152   +0.3590 ±   0.0141
+Qwen/Qwen3-0.6B @ 32768           2k to 8k  16     98304   3.4391   +0.6012 ±   0.0131   +0.0192 ±   0.0026   +0.9108 ±   0.0169   +0.5919 ±   0.0111
+Qwen/Qwen3-0.6B @ 32768          8k to 32k  16    393216   3.3694   +0.8805 ±   0.0151   +0.0388 ±   0.0019   +3.4359 ±   0.0429   +0.8751 ±   0.0176
+                               whole window perplexity: bf16 29.474  kv4 65.318  k8v4 30.477  sg-mx 475.396  sg-nvfp4 64.926
+Qwen/Qwen3-4B @ 32768              0 to 2k  16     32752   2.8514   +0.0347 ±   0.0029   -0.0089 ±   0.0017   +0.0792 ±   0.0052   +0.0395 ±   0.0034
+Qwen/Qwen3-4B @ 32768             2k to 8k  16     98304   2.8784   +0.0391 ±   0.0028   -0.0086 ±   0.0007   +0.0998 ±   0.0038   +0.0446 ±   0.0022
+Qwen/Qwen3-4B @ 32768            8k to 32k  16    393216   2.8195   +0.0544 ±   0.0027   -0.0044 ±   0.0010   +0.3817 ±   0.0092   +0.0581 ±   0.0030
+                               whole window perplexity: bf16 16.989  kv4 17.865  k8v4 16.896  sg-mx 23.161  sg-nvfp4 17.939
+
+Test B: exact recall, 32 lookups per context; fully correct = every answer token is the top prediction
+token accuracy is per answer token: Qwen3 spends 8 tokens per answer, Phi-4-mini 3, so compare it within a model
+model                          length format fully tokens     NLL | fully correct by depth quarter
+Qwen/Qwen3-0.6B                  8192 bf16    1.00  1.000   0.003 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-0.6B                  8192 kv4     0.31  0.664   9.875 | 0.25 0.12 0.38 0.50
+Qwen/Qwen3-0.6B                  8192 k8v4    1.00  1.000   0.009 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-0.6B                  8192 sg-mx   0.06  0.551  13.416 | 0.00 0.12 0.12 0.00
+Qwen/Qwen3-0.6B                  8192 sg-nvfp4  0.44  0.773   8.413 | 0.12 0.88 0.25 0.50
+Qwen/Qwen3-0.6B                 32768 bf16    0.84  0.973   0.882 | 0.75 0.88 0.75 1.00
+Qwen/Qwen3-0.6B                 32768 kv4     0.00  0.242  17.846 | 0.00 0.00 0.00 0.00
+Qwen/Qwen3-0.6B                 32768 k8v4    0.69  0.941   1.841 | 0.62 0.62 0.50 1.00
+Qwen/Qwen3-0.6B                 32768 sg-mx   0.00  0.070  27.475 | 0.00 0.00 0.00 0.00
+Qwen/Qwen3-0.6B                 32768 sg-nvfp4  0.06  0.367  16.377 | 0.12 0.12 0.00 0.00
+Qwen/Qwen3-4B                    8192 bf16    1.00  1.000   0.000 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-4B                    8192 kv4     1.00  1.000   0.000 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-4B                    8192 k8v4    1.00  1.000   0.000 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-4B                    8192 sg-mx   1.00  1.000   0.007 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-4B                    8192 sg-nvfp4  1.00  1.000   0.001 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-4B                   32768 bf16    1.00  1.000   0.001 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-4B                   32768 kv4     0.97  0.996   0.157 | 1.00 0.88 1.00 1.00
+Qwen/Qwen3-4B                   32768 k8v4    1.00  1.000   0.001 | 1.00 1.00 1.00 1.00
+Qwen/Qwen3-4B                   32768 sg-mx   0.00  0.129  18.715 | 0.00 0.00 0.00 0.00
+Qwen/Qwen3-4B                   32768 sg-nvfp4  0.97  0.996   0.168 | 0.88 1.00 1.00 1.00
+microsoft/Phi-4-mini-instruct    8192 bf16    1.00  1.000   0.045 | 1.00 1.00 1.00 1.00
+microsoft/Phi-4-mini-instruct    8192 kv4     0.94  0.979   0.350 | 1.00 1.00 0.75 1.00
+microsoft/Phi-4-mini-instruct    8192 k8v4    1.00  1.000   0.034 | 1.00 1.00 1.00 1.00
+microsoft/Phi-4-mini-instruct    8192 sg-mx   0.78  0.927   1.600 | 0.62 0.62 0.88 1.00
+microsoft/Phi-4-mini-instruct    8192 sg-nvfp4  0.97  0.990   0.564 | 0.88 1.00 1.00 1.00
+microsoft/Phi-4-mini-instruct   32768 bf16    0.91  0.969   0.714 | 0.88 1.00 0.75 1.00
+microsoft/Phi-4-mini-instruct   32768 kv4     0.66  0.854   2.906 | 0.62 0.88 0.50 0.62
+microsoft/Phi-4-mini-instruct   32768 k8v4    0.88  0.958   1.023 | 0.88 0.88 0.75 1.00
+microsoft/Phi-4-mini-instruct   32768 sg-mx   0.12  0.385  12.848 | 0.25 0.12 0.00 0.12
+microsoft/Phi-4-mini-instruct   32768 sg-nvfp4  0.53  0.802   3.633 | 0.62 0.62 0.62 0.25
+
+NLL in Test B is the sum over an answer's tokens, averaged over the 32 answers.

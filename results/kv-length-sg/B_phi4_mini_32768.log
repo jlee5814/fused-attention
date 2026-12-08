@@ -1,0 +1,29 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 10580.93it/s]
+microsoft/Phi-4-mini-instruct on cuda: recall, 3278 records, 32758 tokens, 32 lookups
+  bf16   fully correct 0.906  token accuracy 0.969  mean answer NLL 0.714    1.5 s
+         depth 0 to 25%   fully correct 0.875  token accuracy 0.958  NLL 0.957
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.442
+         depth 50 to 75%  fully correct 0.750  token accuracy 0.917  NLL 0.979
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.479
+  kv4    fully correct 0.656  token accuracy 0.854  mean answer NLL 2.906    1.5 s
+         depth 0 to 25%   fully correct 0.625  token accuracy 0.833  NLL 2.953
+         depth 25 to 50%  fully correct 0.875  token accuracy 0.958  NLL 1.447
+         depth 50 to 75%  fully correct 0.500  token accuracy 0.792  NLL 2.997
+         depth 75 to 100% fully correct 0.625  token accuracy 0.833  NLL 4.225
+  k8v4   fully correct 0.875  token accuracy 0.958  mean answer NLL 1.023    1.4 s
+         depth 0 to 25%   fully correct 0.875  token accuracy 0.958  NLL 1.309
+         depth 25 to 50%  fully correct 0.875  token accuracy 0.958  NLL 0.892
+         depth 50 to 75%  fully correct 0.750  token accuracy 0.917  NLL 1.358
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.535
+  sg-mx  fully correct 0.125  token accuracy 0.385  mean answer NLL 12.848    4.7 s
+         depth 0 to 25%   fully correct 0.250  token accuracy 0.625  NLL 11.105
+         depth 25 to 50%  fully correct 0.125  token accuracy 0.417  NLL 12.330
+         depth 50 to 75%  fully correct 0.000  token accuracy 0.250  NLL 13.473
+         depth 75 to 100% fully correct 0.125  token accuracy 0.250  NLL 14.484
+  sg-nvfp4 fully correct 0.531  token accuracy 0.802  mean answer NLL 3.633    1.5 s
+         depth 0 to 25%   fully correct 0.625  token accuracy 0.833  NLL 2.856
+         depth 25 to 50%  fully correct 0.625  token accuracy 0.875  NLL 3.161
+         depth 50 to 75%  fully correct 0.625  token accuracy 0.833  NLL 2.190
+         depth 75 to 100% fully correct 0.250  token accuracy 0.667  NLL 6.325
+wrote results/kv-length/B_phi4_mini_32768.json

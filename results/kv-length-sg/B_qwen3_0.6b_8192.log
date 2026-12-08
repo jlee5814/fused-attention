@@ -1,0 +1,28 @@
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s]Loading weights: 100%|██████████| 311/311 [00:00<00:00, 9344.58it/s]
+Qwen/Qwen3-0.6B on cuda: recall, 471 records, 8186 tokens, 32 lookups
+  bf16   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.003    0.3 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.002
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.001
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.001
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.010
+  kv4    fully correct 0.312  token accuracy 0.664  mean answer NLL 9.875    0.3 s
+         depth 0 to 25%   fully correct 0.250  token accuracy 0.578  NLL 12.002
+         depth 25 to 50%  fully correct 0.125  token accuracy 0.781  NLL 7.519
+         depth 50 to 75%  fully correct 0.375  token accuracy 0.594  NLL 11.228
+         depth 75 to 100% fully correct 0.500  token accuracy 0.703  NLL 8.753
+  k8v4   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.009    0.1 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.003
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.019
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.002
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.010
+  sg-mx  fully correct 0.062  token accuracy 0.551  mean answer NLL 13.416    3.8 s
+         depth 0 to 25%   fully correct 0.000  token accuracy 0.500  NLL 14.105
+         depth 25 to 50%  fully correct 0.125  token accuracy 0.641  NLL 13.875
+         depth 50 to 75%  fully correct 0.125  token accuracy 0.734  NLL 10.104
+         depth 75 to 100% fully correct 0.000  token accuracy 0.328  NLL 15.580
+  sg-nvfp4 fully correct 0.438  token accuracy 0.773  mean answer NLL 8.413    0.2 s
+         depth 0 to 25%   fully correct 0.125  token accuracy 0.594  NLL 12.208
+         depth 25 to 50%  fully correct 0.875  token accuracy 0.953  NLL 2.932
+         depth 50 to 75%  fully correct 0.250  token accuracy 0.828  NLL 9.188
+         depth 75 to 100% fully correct 0.500  token accuracy 0.719  NLL 9.324
+wrote results/kv-length/B_qwen3_0.6b_8192.json

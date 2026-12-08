@@ -1,0 +1,11 @@
+[transformers] This model config has set a `rope_parameters['original_max_position_embeddings']` field, to be used together with `max_position_embeddings` to determine a scaling factor. Please set the `factor` field of `rope_parameters`with this ratio instead -- we recommend the use of this field over `original_max_position_embeddings`, as it is compatible with most model architectures.
+Loading weights:   0%|          | 0/194 [00:00<?, ?it/s]Loading weights: 100%|██████████| 194/194 [00:00<00:00, 11944.67it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (132524 > 131072). Running this sequence through the model will result in indexing errors
+microsoft/Phi-4-mini-instruct on cuda: 16 windows of 65536 tokens ({'source': 'pg19', 'repo': 'emozilla/pg19-test', 'revision': 'c5e39bf32e33f9111323aa68d7d9000d22722035', 'books': 100, 'books_long_enough': 52})
+  bf16   perplexity   14.936  (+0.00%)   62.1 s  [0 to 2k: 17.464  2k to 8k: 15.877  8k to 32k: 15.120  32k to 64k: 14.489]
+  kv4    perplexity   16.230  (+8.66%)   68.3 s  [0 to 2k: 18.298  2k to 8k: 16.847  8k to 32k: 16.408  32k to 64k: 15.866]
+  k8v4   perplexity   15.328  (+2.63%)   66.0 s  [0 to 2k: 17.611  2k to 8k: 16.057  8k to 32k: 15.456  32k to 64k: 14.971]
+  sg-mx  perplexity   19.800  (+32.56%)   64.0 s  [0 to 2k: 19.495  2k to 8k: 18.027  8k to 32k: 19.112  32k to 64k: 20.713]
+  sg-nvfp4 perplexity   16.227  (+8.64%)   66.7 s  [0 to 2k: 18.305  2k to 8k: 16.854  8k to 32k: 16.390  32k to 64k: 15.871]
+wrote results/kv-length/A_phi4_mini_65536.json
