@@ -48,6 +48,8 @@ Formats:
     sg-mx     SGLang FP4MXBlock16KVQuantizeUtil on K and V, through its torch.compile (FP32
               intermediates); -k, -v one side only
     k8-sgmxv4 fp8 keys, sg-mx values
+    sg-mx-56225 sg-mx with SGLang PR 56225's batched_quantize (per block, the scale exponent
+              with the smaller round trip error of the ceiling one and the one below)
     kv4c      keys centered, then kv4; values kv4. Centering subtracts one fixed vector per
               layer and KV head from every key and never adds it back: each query's scores
               all shift by the same amount, which softmax ignores. The vector is the mean
@@ -87,7 +89,7 @@ from transformers.integrations.sdpa_attention import sdpa_attention_forward
 from fused_attention import kv4
 
 ORIGINAL = ("bf16", "fp8", "kv4", "kv4-k", "kv4-v", "k8v4", "kv4h")
-SG = ("sg-nvfp4", "sg-nvfp4-k", "sg-nvfp4-v", "k8-sgv4", "sg-mx", "sg-mx-k", "sg-mx-v", "k8-sgmxv4",
+SG = ("sg-nvfp4", "sg-nvfp4-k", "sg-nvfp4-v", "k8-sgv4", "sg-mx", "sg-mx-k", "sg-mx-v", "k8-sgmxv4", "sg-mx-56225",
       "nvfp4-port", "nvfp4-port-k", "nvfp4-port-v", "k8-nvfp4-port")
 CENTERED = ("cent-id", "kv4c", "kv4ch", "cent-id-cal", "kv4c-cal", "kv4ch-cal")
 ALL_FORMATS = ORIGINAL + ("kv4h-k", "rot-id") + SG + CENTERED
@@ -183,6 +185,7 @@ _SPEC = {
     "sg-mx-k": ("sgmx", "none"),
     "sg-mx-v": ("none", "sgmx"),
     "k8-sgmxv4": ("fp8", "sgmx"),
+    "sg-mx-56225": ("sgmx56", "sgmx56"),
     "nvfp4-port": ("nvport", "nvport"),
     "nvfp4-port-k": ("nvport", "none"),
     "nvfp4-port-v": ("none", "nvport"),
@@ -198,6 +201,7 @@ _ROUNDERS = {
     "none": lambda: _none, "fp8": lambda: _fp8_round, "kv4": lambda: _kv4_round,
     "kv4h": lambda: _kv4h_round, "rot": lambda: _rot_id,
     "sgnv": lambda: _sg("sg_nvfp4_round"), "sgmx": lambda: _sg("sg_mx_round"),
+    "sgmx56": lambda: _sg("sg_mx_56225_round"),
     "nvport": lambda: _sg("nvfp4_port_round"),
     "cid": lambda: _centered(_none, False), "cid-cal": lambda: _centered(_none, True),
     "kv4c": lambda: _centered(_kv4_round, False), "kv4c-cal": lambda: _centered(_kv4_round, True),
@@ -205,9 +209,9 @@ _ROUNDERS = {
 }
 # bytes per token and head for one side at d = 128
 # (the centered arms add one d vector per layer and KV head, shared by every token: not counted)
-SIDE_BYTES = {"none": 256, "rot": 256, "fp8": 128, "kv4": 72, "kv4h": 72, "sgnv": 72, "sgmx": 72, "nvport": 72,
+SIDE_BYTES = {"none": 256, "rot": 256, "fp8": 128, "kv4": 72, "kv4h": 72, "sgnv": 72, "sgmx": 72, "sgmx56": 72, "nvport": 72,
               "cid": 256, "cid-cal": 256, "kv4c": 72, "kv4c-cal": 72, "kv4ch": 72, "kv4ch-cal": 72}
-SIDE_BITS = {"none": 16, "rot": 16, "fp8": 8, "kv4": 4.5, "kv4h": 4.5, "sgnv": 4.5, "sgmx": 4.5, "nvport": 4.5,
+SIDE_BITS = {"none": 16, "rot": 16, "fp8": 8, "kv4": 4.5, "kv4h": 4.5, "sgnv": 4.5, "sgmx": 4.5, "sgmx56": 4.5, "nvport": 4.5,
              "cid": 16, "cid-cal": 16, "kv4c": 4.5, "kv4c-cal": 4.5, "kv4ch": 4.5, "kv4ch-cal": 4.5}
 
 
@@ -498,6 +502,9 @@ def main():
         from quality import sg_formats
         result["env"]["sglang_sha"] = sg_formats.SGLANG_SHA
         result["env"]["sglang_ref_sha256"] = sg_formats.REF_SHA256
+        if "sg-mx-56225" in FORMATS:
+            result["env"]["pr56225_head"] = sg_formats.PR56225_HEAD
+            result["env"]["pr56225_ref_sha256"] = sg_formats.REF_56225_SHA256
         result["env"]["sglang_platform"] = sg_formats.PLATFORM_SOURCE
         try:
             import flashinfer

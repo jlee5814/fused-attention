@@ -1,0 +1,35 @@
+SGLang PR 56225 (fp4_mx_block16: choose per-block scale minimizing round-trip error)
+before: sg-mx / fp4_mx_block16 at SGLang main; after: sg-mx-56225 / main + PR 56225
+
+2. Harness exact recall, Qwen/Qwen3-0.6B: fully correct of 32 lookups (by depth quarter), mean answer NLL
+   format                             2048                       8192
+   bf16         32/32 (    8 8 8 8)  0.004 32/32 (    8 8 8 8)  0.003
+   sg-mx         7/32 (    2 2 1 2)  6.469  1/32 (    1 0 0 0) 13.410
+   sg-mx-56225  21/32 (    4 7 7 3)  3.054  1/32 (    0 0 0 1) 14.781
+   sg-nvfp4     27/32 (    5 6 8 8)  0.998 10/32 (    0 3 4 3)  8.819
+   k8v4         32/32 (    8 8 8 8)  0.003 32/32 (    8 8 8 8)  0.005
+
+3. Loss by position, Qwen/Qwen3-0.6B on PG19 at 2048, 4 windows: NLL per token minus bf16, paired by window, mean ± standard error (nats); positive loses
+        bucket win bf16 NLL          sg-mx - bf16    sg-mx-56225 - bf16       sg-nvfp4 - bf16           k8v4 - bf16   sg-mx-56225 - sg-mx
+       0 to 2k   4   3.7077    +0.4626 ±   0.0579    +0.4422 ±   0.0477    +0.3364 ±   0.0151    +0.0126 ±   0.0032    -0.0204 ±   0.0151
+   whole window perplexity: bf16 40.762  sg-mx 64.738  sg-mx-56225 63.432  sg-nvfp4 57.060  k8v4 41.278
+
+4. Real K and V, Qwen/Qwen3-0.6B at 2048 tokens, layers [0, 7, 14, 20, 27]: RMS(rounded - original) / RMS(original)
+   format          pg19 keys  pg19 values  recall keys recall values
+   sg-mx              0.1323       0.1175       0.1308       0.1231
+   sg-mx-56225        0.1239       0.1127       0.1244       0.1165
+   sg-nvfp4           0.0815       0.0938       0.0806       0.0933
+   kv4                0.0813       0.0937       0.0804       0.0932
+   k8v4               0.0261       0.0937       0.0262       0.0932
+   PR 56225 picks the exponent below the ceiling on this share of blocks (other changes):
+   pg19   keys   0.2412 of 655360 (0) | L0 0.207 L7 0.256 L14 0.258 L20 0.235 L27 0.250
+   pg19   values 0.2400 of 655360 (0) | L0 0.235 L7 0.240 L14 0.242 L20 0.241 L27 0.241
+   recall keys   0.2417 of 650240 (0) | L0 0.214 L7 0.257 L14 0.261 L20 0.231 L27 0.245
+   recall values 0.2509 of 650240 (0) | L0 0.276 L7 0.244 L14 0.245 L20 0.244 L27 0.246
+   keys by layer, pg19:
+   sg-mx        L0 0.1094 L7 0.1340 L14 0.1382 L20 0.1315 L27 0.1485
+   sg-mx-56225  L0 0.1089 L7 0.1246 L14 0.1275 L20 0.1246 L27 0.1337
+   sg-nvfp4     L0 0.0452 L7 0.0866 L14 0.0931 L20 0.0909 L27 0.0915
+   kv4          L0 0.0452 L7 0.0864 L14 0.0930 L20 0.0908 L27 0.0914
+   k8v4         L0 0.0264 L7 0.0248 L14 0.0263 L20 0.0269 L27 0.0260
+

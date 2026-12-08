@@ -151,6 +151,54 @@ def test_sg_mx_equals_sglang_compiled_on_cpu():
     assert y[1, 0, 0, 3].item() == 96.0
 
 
+def _key_like(seed=0):
+    """PR 56225's own test input as [B, H, S, d]: per channel scales with outliers every
+    17th channel, as in real keys (sglang#56197)."""
+    g = torch.Generator().manual_seed(seed)
+    channel_scale = torch.exp(torch.randn(128, generator=g))
+    channel_scale[::17] *= 8.0
+    return (torch.randn(2, 4, 32, 128, generator=g) * channel_scale).bfloat16()
+
+
+def test_sg_mx_56225_equals_a_direct_call_on_cpu():
+    """The harness format is PR 56225's compiled batched_quantize and the unchanged
+    batched_dequantize, bit for bit, on [B, H, S, d] as attention passes it."""
+    from quality import sg_formats as sg
+    q, dq = sg.MX16_56225.batched_quantize, sg.MX16_56225.batched_dequantize
+    for x in (_key_like(0), _key_like(1), _fp4_test_tensor(0)):
+        k_hat, v_hat = kq.round_kv(x, x, "sg-mx-56225")
+        direct = dq(*q(sg._flat(x)), dtype=x.dtype).reshape(x.shape)
+        assert torch.equal(k_hat, direct) and torch.equal(v_hat, direct)
+
+
+def test_sg_mx_56225_differs_from_sg_mx_only_by_a_lower_exponent():
+    """On key like input the PR picks the exponent below the ceiling on some blocks. There
+    the scale byte is exactly one lower; every other block rounds as on main."""
+    from quality import sg_formats as sg
+    x = _key_like(0)
+    s_main, s_pr = sg.mx_scale_bytes(x, "sg-mx").int(), sg.mx_scale_bytes(x, "sg-mx-56225").int()
+    lower = s_pr == s_main - 1
+    assert lower.any() and ((s_pr == s_main) | lower).all()
+    y_main, y_pr = sg.sg_mx_round(x), sg.sg_mx_56225_round(x)
+    blocks = lambda t: sg._flat(t).reshape(*s_main.shape, 16)
+    same = (blocks(y_main) == blocks(y_pr)).all(-1)
+    assert (~same).any()
+    assert same[~lower].all()
+    err = lambda y: ((y.float() - x.float()) ** 2).sum().item()
+    assert err(y_pr) < err(y_main)
+    print(f"PR 56225 lowers the exponent on {lower.float().mean().item():.2%} of blocks")
+
+
+def test_sg_mx_56225_scale_choice_matches_the_pr_test():
+    """The PR's two block vector: block A takes exponent 0 (byte 127), block B exponent 1 (128)."""
+    from quality import sg_formats as sg
+    block_a = [6.2] + [0.3] * 7 + [-0.3] * 8
+    block_b = [11.9, -11.5] + [0.3] * 14
+    x = torch.tensor([block_a + block_b], dtype=torch.float32).view(1, 1, 1, 32)
+    assert sg.mx_scale_bytes(x, "sg-mx-56225").flatten().tolist() == [127, 128]
+    assert sg.mx_scale_bytes(x, "sg-mx").flatten().tolist() == [128, 128]
+
+
 _E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 
 

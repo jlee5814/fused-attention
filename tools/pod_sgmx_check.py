@@ -22,7 +22,10 @@ registered under the same name copies the keys and values it receives at --layer
     (their division and log2 round to BF16); that count shows the check could tell a
     silent eager fallback from compiled code.
 (b) Rounding error. RMS(rounded minus original) / RMS(original), keys and values apart,
-    for sg-mx, sg-nvfp4, kv4 and k8v4, on the same captured tensors.
+    for sg-mx, sg-mx-56225 (SGLang PR 56225's batched_quantize), sg-nvfp4, kv4 and k8v4,
+    on the same captured tensors. Also the share of blocks where PR 56225 stores a scale
+    byte one lower than main (the exponent below the ceiling); any other change of scale
+    byte is counted apart and should be zero.
 (c) Where the damage starts. On the PG19 window, the harness probe (STATE["probe"]) runs
     at every layer; the wrapper also splits each format's attention output error by
     query position: relative L2 against the bf16 output over queries 0 to 2k, 2k to 8k,
@@ -46,7 +49,7 @@ from transformers import AttentionInterface, AutoModelForCausalLM, AutoTokenizer
 from quality import kv_quality as kq
 from quality import sg_formats as sg
 
-ERR_FORMATS = ("sg-mx", "sg-nvfp4", "kv4", "k8v4")       # check (b)
+ERR_FORMATS = ("sg-mx", "sg-mx-56225", "sg-nvfp4", "kv4", "k8v4")  # check (b)
 PROBE_FORMATS = ("bf16", "sg-mx", "sg-nvfp4", "k8v4")     # check (c)
 QUERY_BUCKETS = ((0, 2048, "0-2k"), (2048, 8192, "2k-8k"), (8192, 32768, "8k-32k"))
 E2M1_MAX = 6.0
@@ -178,6 +181,12 @@ def check_b(key, value):
     for fmt in ERR_FORMATS:
         k, v = kq.round_kv(key, value, fmt)
         row[fmt] = {"k": rel_rms(k, key), "v": rel_rms(v, value)}
+    row["pr56225_scale"] = {}
+    for side, x in (("k", key), ("v", value)):
+        main = sg.mx_scale_bytes(x, "sg-mx").int()
+        pr = sg.mx_scale_bytes(x, "sg-mx-56225").int()
+        row["pr56225_scale"][side] = {"blocks": main.numel(), "lower": int((pr == main - 1).sum().item()),
+                                      "other": int(((pr != main) & (pr != main - 1)).sum().item())}
     return row
 
 
@@ -248,22 +257,32 @@ def summarize(res):
         p("    some bitwise differences are not signed zeros: see diff_other in check.json")
     p("")
     p("(b) RMS(rounded - original) / RMS(original), mean over the captured layers and inputs")
-    p(f"    {'format':9s} {'keys':>8s} {'values':>8s} | keys by layer ({res['inputs'][0]})")
+    p(f"    {'format':11s} {'keys':>8s} {'values':>8s} | keys by layer ({res['inputs'][0]})")
     for fmt in ERR_FORMATS:
         cells = [res["b"][inp][str(i)][fmt] for inp in res["inputs"] for i in res["layers"]]
         mk = sum(c["k"] for c in cells) / len(cells)
         mv = sum(c["v"] for c in cells) / len(cells)
         per = " ".join(f"L{i} {res['b'][res['inputs'][0]][str(i)][fmt]['k']:.4f}" for i in res["layers"])
-        p(f"    {fmt:9s} {mk:8.4f} {mv:8.4f} | {per}")
+        p(f"    {fmt:11s} {mk:8.4f} {mv:8.4f} | {per}")
     p("    values by layer:")
     for fmt in ERR_FORMATS:
         per = " ".join(f"L{i} {res['b'][res['inputs'][0]][str(i)][fmt]['v']:.4f}" for i in res["layers"])
-        p(f"    {fmt:9s} {per}")
+        p(f"    {fmt:11s} {per}")
     for inp in res["inputs"][1:]:
         p(f"    {inp}: " + "  ".join(
             f"{fmt} k {sum(res['b'][inp][str(i)][fmt]['k'] for i in res['layers']) / len(res['layers']):.4f} "
             f"v {sum(res['b'][inp][str(i)][fmt]['v'] for i in res['layers']) / len(res['layers']):.4f}"
             for fmt in ERR_FORMATS))
+    p("    PR 56225 scale byte one lower than main (exponent below the ceiling), share of blocks:")
+    for inp in res["inputs"]:
+        for side in ("k", "v"):
+            cells = {i: res["b"][inp][str(i)]["pr56225_scale"][side] for i in res["layers"]}
+            tot = sum(c["blocks"] for c in cells.values())
+            low = sum(c["lower"] for c in cells.values())
+            other = sum(c["other"] for c in cells.values())
+            per = " ".join(f"L{i} {c['lower'] / c['blocks']:.4f}" for i, c in cells.items())
+            p(f"    {inp:6s} {'keys' if side == 'k' else 'values':6s} {low / tot:.4f} of {tot} blocks "
+              f"(other changes {other}) | {per}")
     p("")
     c = res["c"]
     labels = [b[2] for b in res["buckets"]]
@@ -329,7 +348,8 @@ def main():
            "env": {"torch": torch.__version__, "cuda": torch.version.cuda,
                    "gpu": torch.cuda.get_device_name() if args.device.startswith("cuda") else args.device,
                    "sglang_sha": sg.SGLANG_SHA, "sglang_ref_sha256": sg.REF_SHA256,
-                   "sglang_platform": sg.PLATFORM_SOURCE},
+                   "sglang_platform": sg.PLATFORM_SOURCE,
+                   "pr56225_head": sg.PR56225_HEAD, "pr56225_ref_sha256": sg.REF_56225_SHA256},
            "a": [], "b": {}, "timing": {}}
     print(f"{args.model} on {args.device}: {n_layers} layers, inputs "
           + ", ".join(f"{k} {v.numel()} tokens" for k, v in inputs.items()), flush=True)

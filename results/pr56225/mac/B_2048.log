@@ -1,0 +1,28 @@
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s]Loading weights: 100%|██████████| 311/311 [00:00<00:00, 8310.21it/s]
+Qwen/Qwen3-0.6B on mps: recall, 93 records, 2032 tokens, 32 lookups
+  bf16   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.004    1.2 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.015
+  sg-mx  fully correct 0.219  token accuracy 0.781  mean answer NLL 6.469    2.0 s
+         depth 0 to 25%   fully correct 0.250  token accuracy 0.750  NLL 7.959
+         depth 25 to 50%  fully correct 0.250  token accuracy 0.766  NLL 7.076
+         depth 50 to 75%  fully correct 0.125  token accuracy 0.844  NLL 4.472
+         depth 75 to 100% fully correct 0.250  token accuracy 0.766  NLL 6.370
+  sg-mx-56225 fully correct 0.656  token accuracy 0.922  mean answer NLL 3.054    1.2 s
+         depth 0 to 25%   fully correct 0.500  token accuracy 0.922  NLL 3.607
+         depth 25 to 50%  fully correct 0.875  token accuracy 0.938  NLL 3.079
+         depth 50 to 75%  fully correct 0.875  token accuracy 0.969  NLL 1.022
+         depth 75 to 100% fully correct 0.375  token accuracy 0.859  NLL 4.508
+  sg-nvfp4 fully correct 0.844  token accuracy 0.973  mean answer NLL 0.998    1.0 s
+         depth 0 to 25%   fully correct 0.625  token accuracy 0.922  NLL 2.109
+         depth 25 to 50%  fully correct 0.750  token accuracy 0.969  NLL 1.243
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.247
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.392
+  k8v4   fully correct 1.000  token accuracy 1.000  mean answer NLL 0.003    1.1 s
+         depth 0 to 25%   fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 25 to 50%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 50 to 75%  fully correct 1.000  token accuracy 1.000  NLL 0.000
+         depth 75 to 100% fully correct 1.000  token accuracy 1.000  NLL 0.011
+wrote results/pr56225/mac/B_2048.json

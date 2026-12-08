@@ -1,0 +1,11 @@
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s]Loading weights: 100%|██████████| 311/311 [00:00<00:00, 8108.89it/s]
+Using the latest cached version of the dataset since emozilla/pg19-test couldn't be found on the Hugging Face Hub (offline mode is enabled).
+Found the latest cached dataset configuration 'default' at /Users/jaebonglee/.cache/huggingface/datasets/emozilla___pg19-test/default/0.0.0/c5e39bf32e33f9111323aa68d7d9000d22722035 (last modified on Mon Dec  7 15:18:49 2026).
+[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (136936 > 131072). Running this sequence through the model will result in indexing errors
+Qwen/Qwen3-0.6B on mps: 4 windows of 2048 tokens ({'source': 'pg19', 'repo': 'emozilla/pg19-test', 'revision': 'c5e39bf32e33f9111323aa68d7d9000d22722035', 'books': 100, 'books_long_enough': 100})
+  bf16   perplexity   40.762  (+0.00%)    3.3 s  [0 to 2k: 40.762]
+  sg-mx  perplexity   64.738  (+58.82%)    3.6 s  [0 to 2k: 64.738]
+  sg-mx-56225 perplexity   63.432  (+55.62%)    3.4 s  [0 to 2k: 63.432]
+  sg-nvfp4 perplexity   57.060  (+39.98%)    3.9 s  [0 to 2k: 57.060]
+  k8v4   perplexity   41.278  (+1.27%)    4.4 s  [0 to 2k: 41.278]
+wrote results/pr56225/mac/A_2048.json

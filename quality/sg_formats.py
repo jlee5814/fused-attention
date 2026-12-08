@@ -9,6 +9,11 @@ device's compute capability, and the copied file is loaded unchanged.
     sg_nvfp4_round   SGLang's NVFP4 recipe at global scale 1.0 (what SGLang uses when the
                      checkpoint has no k_scale or v_scale): nvfp4_port_quantize, then
                      nvfp4_dequantize. Runs on any device; no FlashInfer, no platform check.
+    sg_mx_56225_round the same two calls on quality/sglang_ref/kvfp4_tensor_pr56225.py, a byte
+                     for byte copy of kvfp4_tensor.py at SGLang PR 56225 head 28124eb (git blob
+                     5274ea1b; the 063b1e1 copy with the PR's hunk applied). Its batched_quantize
+                     tries the ceiling scale exponent and the one below and keeps whichever has
+                     the smaller round trip squared error per block; batched_dequantize is unchanged.
     sg_mx_round      FP4MXBlock16KVQuantizeUtil.batched_quantize then batched_dequantize,
                      called through SGLang's @torch.compile, so the scale exponent comes from
                      FP32 intermediates (compiled BF16 input equals eager FP32 input exactly;
@@ -51,6 +56,9 @@ import torch
 REF = pathlib.Path(__file__).parent / "sglang_ref" / "kvfp4_tensor.py"
 SGLANG_SHA = "063b1e1688358d467db17f20170ba4f0dd9c299b"
 REF_SHA256 = "e98b485f3fe92340599f60059d77b0d2bd7b42545a6851b15ec4333aca49c108"
+REF_56225 = pathlib.Path(__file__).parent / "sglang_ref" / "kvfp4_tensor_pr56225.py"
+PR56225_HEAD = "28124eba46d6aa97fbd430c08f3cb56cc1277489"
+REF_56225_SHA256 = "c38b6ae400971b14f9211ff563cda351c0bd34472b14d339c8c607ac83f63aed"
 
 
 class _Platform:
@@ -76,11 +84,11 @@ def _install_stub():
     return "stub"
 
 
-def _load():
-    digest = hashlib.sha256(REF.read_bytes()).hexdigest()
-    assert digest == REF_SHA256, f"{REF} changed: {digest}"
+def _load(path=REF, sha256=REF_SHA256, name="sglang_kvfp4_tensor_ref"):
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest == sha256, f"{path} changed: {digest}"
     source = _install_stub()
-    spec = importlib.util.spec_from_file_location("sglang_kvfp4_tensor_ref", REF)
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod, source
@@ -89,6 +97,8 @@ def _load():
 _REF, PLATFORM_SOURCE = _load()
 NVFP4 = _REF.NVFP4KVQuantizeUtil
 MX16 = _REF.FP4MXBlock16KVQuantizeUtil
+_REF_56225, _ = _load(REF_56225, REF_56225_SHA256, "sglang_kvfp4_tensor_pr56225")
+MX16_56225 = _REF_56225.FP4MXBlock16KVQuantizeUtil
 _SCALE = {}
 
 
@@ -170,3 +180,16 @@ def sg_mx_round(x):
     fp4, scales = MX16.batched_quantize(_flat(x))
     y = MX16.batched_dequantize(fp4, scales, dtype=x.dtype)
     return y.reshape(x.shape)
+
+
+def sg_mx_56225_round(x):
+    fp4, scales = MX16_56225.batched_quantize(_flat(x))
+    y = MX16_56225.batched_dequantize(fp4, scales, dtype=x.dtype)
+    return y.reshape(x.shape)
+
+
+def mx_scale_bytes(x, which="sg-mx"):
+    """The uint8 scale bytes (exponent + 127) batched_quantize stores for x [B, H, S, d],
+    one per block of 16: from SGLang main (sg-mx) or from PR 56225 (sg-mx-56225)."""
+    util = {"sg-mx": MX16, "sg-mx-56225": MX16_56225}[which]
+    return util.batched_quantize(_flat(x))[1]

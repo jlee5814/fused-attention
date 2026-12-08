@@ -31,7 +31,7 @@ step setup pip install -q transformers==5.25.0 datasets==5.2.0
   python -c "import torch, transformers, datasets; print('torch', torch.__version__, 'cuda', torch.version.cuda, torch.cuda.get_device_name(0)); print('transformers', transformers.__version__, 'datasets', datasets.__version__)"
   python -c "import triton; print('triton', triton.__version__)" || echo "triton missing: torch.compile cannot build CUDA kernels"
   git rev-parse HEAD 2>/dev/null || echo "git unavailable"
-  sha256sum quality/kv_quality.py quality/sg_formats.py quality/sglang_ref/kvfp4_tensor.py tools/pod_sgmx_check.py
+  sha256sum quality/kv_quality.py quality/sg_formats.py quality/sglang_ref/*.py tools/pod_sgmx_check.py
 } > "$OUT/env.txt" 2>&1
 step download python -c "
 from huggingface_hub import snapshot_download

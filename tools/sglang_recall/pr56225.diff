@@ -1,0 +1,193 @@
+diff --git a/python/sglang/srt/layers/quantization/kvfp4_tensor.py b/python/sglang/srt/layers/quantization/kvfp4_tensor.py
+index 59bfa3f33762..5274ea1bf3ad 100644
+--- a/python/sglang/srt/layers/quantization/kvfp4_tensor.py
++++ b/python/sglang/srt/layers/quantization/kvfp4_tensor.py
+@@ -52,6 +52,42 @@ class FP4MXBlock16KVQuantizeUtil:
+     Each block of 16 elements shares one uint8 exponent-only scale factor.
+     """
+ 
++    @staticmethod
++    def _quantize_with_exp(reshaped, scale_exp, bounds, values):
++        """Quantize blocks with a given per-block power-of-two scale exponent.
++
++        Args:
++            reshaped: Input tensor of shape [B, M*N/16, 16].
++            scale_exp: Per-block exponent of shape [B, M*N/16, 1]; the scale
++                applied to a block is ``2 ** scale_exp``.
++            bounds: E2M1 rounding midpoints.
++            values: E2M1 grid magnitudes.
++
++        Returns:
++            (fp4_vals, recon): unpacked FP4 nibble values of shape
++            [B, M*N/16, 16] and the dequantized values in the same shape,
++            computed with the same grid mapping ``batched_dequantize`` uses.
++        """
++        # Apply scaling
++        scaled = reshaped / torch.exp2(scale_exp)
++
++        # Quantize to FP4
++        sign_bits = (scaled < 0).to(torch.uint8) << 3
++        abs_vals = scaled.abs()
++
++        # Pure tensor version (CUDA Graph safe)
++        magnitude_bits = torch.sum(abs_vals.unsqueeze(-1) >= bounds, dim=-1)
++
++        # Combine sign and magnitude
++        fp4_vals = sign_bits + magnitude_bits.to(torch.uint8)
++
++        # Dequantized values, for per-block error measurement.
++        magnitude_idx = fp4_vals & 0x07
++        float_vals = values[magnitude_idx.long()]
++        float_vals = torch.where((fp4_vals & 0x08) != 0, -float_vals, float_vals)
++        recon = float_vals * torch.exp2(scale_exp)
++        return fp4_vals, recon
++
+     @staticmethod
+     @torch.compile
+     def batched_quantize(tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+@@ -70,24 +106,39 @@ def batched_quantize(tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+         # Reshape to [B, M*N/16, 16] for block-wise quantization
+         reshaped = tensor.view(b, m * n // 16, 16)
+ 
+-        # Compute scale factors per block
++        # Compute scale factors per block. The scale must stay a power of two
++        # (the format stores a uint8 exponent), but the old rule always took
++        # the ceiling exponent, so a block whose largest value lands just above
++        # a grid multiple of 2**k got a grid twice as coarse as needed. Try
++        # both the ceiling exponent and the one below it and keep whichever
++        # gives the smaller per-block round-trip squared error. The coarser
++        # (ceiling) exponent never clips, while the finer one may clip the
++        # block max to 6, so the error comparison decides the trade-off per
++        # block; a still coarser exponent is always dominated by the ceiling
++        # one, and a still finer one never won on key-like tensors, so two
++        # candidates are enough.
+         block_max = reshaped.abs().max(dim=-1, keepdim=True).values
+-        scale_exp = torch.ceil(torch.log2(torch.clamp(block_max / E2M1_MAX, min=1e-10)))
+-        scale_factors = (scale_exp + 127).squeeze(-1).to(torch.uint8)
+-
+-        # Apply scaling
+-        scaled = reshaped / torch.exp2(scale_exp)
+-
+-        # Quantize to FP4
+-        sign_bits = (scaled < 0).to(torch.uint8) << 3
+-        abs_vals = scaled.abs()
++        scale_exp_hi = torch.ceil(
++            torch.log2(torch.clamp(block_max / E2M1_MAX, min=1e-10))
++        )
++        scale_exp_lo = scale_exp_hi - 1
+ 
+-        # Pure tensor version (CUDA Graph safe)
+         bounds = tensor.new_tensor(E2M1_BOUNDS, dtype=torch.float32)
+-        magnitude_bits = torch.sum(abs_vals.unsqueeze(-1) >= bounds, dim=-1)
++        values = tensor.new_tensor(E2M1_VALUES[:8], dtype=torch.float32)
++        fp4_hi, recon_hi = FP4MXBlock16KVQuantizeUtil._quantize_with_exp(
++            reshaped, scale_exp_hi, bounds, values
++        )
++        fp4_lo, recon_lo = FP4MXBlock16KVQuantizeUtil._quantize_with_exp(
++            reshaped, scale_exp_lo, bounds, values
++        )
+ 
+-        # Combine sign and magnitude
+-        fp4_vals = sign_bits + magnitude_bits.to(torch.uint8)
++        err_hi = ((reshaped.float() - recon_hi) ** 2).sum(dim=-1, keepdim=True)
++        err_lo = ((reshaped.float() - recon_lo) ** 2).sum(dim=-1, keepdim=True)
++        use_lo = err_lo < err_hi
++
++        scale_exp = torch.where(use_lo, scale_exp_lo, scale_exp_hi)
++        fp4_vals = torch.where(use_lo, fp4_lo, fp4_hi)
++        scale_factors = (scale_exp + 127).squeeze(-1).to(torch.uint8)
+ 
+         # Pack two FP4 values into one uint8
+         fp4_reshaped = fp4_vals.view(b, m, n)
+diff --git a/test/registered/unit/layers/quantization/test_fp4_kv_cache_quant_method.py b/test/registered/unit/layers/quantization/test_fp4_kv_cache_quant_method.py
+index 3c8176668250..8eb13b4b4300 100644
+--- a/test/registered/unit/layers/quantization/test_fp4_kv_cache_quant_method.py
++++ b/test/registered/unit/layers/quantization/test_fp4_kv_cache_quant_method.py
+@@ -166,6 +166,87 @@ def test_roundtrip_cpu(self):
+         ).abs().mean() / x.float().abs().mean()
+         self.assertLess(rel_error, 0.5)
+ 
++    def _old_ceil_rule_roundtrip(self, x):
++        """Reference implementation of the old ceil-only scale rule."""
++        from sglang.srt.layers.quantization.kvfp4_tensor import (
++            E2M1_BOUNDS,
++            E2M1_MAX,
++            E2M1_VALUES,
++        )
++
++        b, m, n = x.shape
++        reshaped = x.view(b, m * n // 16, 16).float()
++        block_max = reshaped.abs().max(dim=-1, keepdim=True).values
++        scale_exp = torch.ceil(torch.log2(torch.clamp(block_max / E2M1_MAX, min=1e-10)))
++        scaled = reshaped / torch.exp2(scale_exp)
++        bounds = torch.tensor(E2M1_BOUNDS, dtype=torch.float32)
++        idx = torch.sum(scaled.abs().unsqueeze(-1) >= bounds, dim=-1)
++        mag = torch.tensor(E2M1_VALUES[:8], dtype=torch.float32)[idx]
++        vals = torch.where(scaled < 0, -mag, mag)
++        return (vals * torch.exp2(scale_exp)).view(b, m, n)
++
++    def test_per_block_scale_beats_old_ceil_rule(self):
++        from sglang.srt.layers.quantization.kvfp4_tensor import (
++            FP4MXBlock16KVQuantizeUtil,
++        )
++
++        # Key-like tensor: per-channel scales with a few outlier channels, as
++        # in real attention keys (sglang#56197).
++        torch.manual_seed(0)
++        channel_scale = torch.exp(torch.randn(128))
++        channel_scale[::17] *= 8.0
++        x = (torch.randn(8, 32, 128) * channel_scale).to(torch.bfloat16)
++
++        packed, scales = FP4MXBlock16KVQuantizeUtil.batched_quantize(x)
++        new = FP4MXBlock16KVQuantizeUtil.batched_dequantize(packed, scales)
++        old = self._old_ceil_rule_roundtrip(x)
++
++        def rel_rms(recon):
++            num = ((x.float() - recon.float()) ** 2).mean().sqrt()
++            den = (x.float() ** 2).mean().sqrt()
++            return (num / den).item()
++
++        # The per-block best-of-two scale choice must strictly lower the
++        # round-trip error versus the old ceil-only rule.
++        self.assertLess(rel_rms(new), rel_rms(old))
++        # Scales stay powers of two: the stored value is a uint8 exponent
++        # with the 127 bias, so dequantization is unchanged.
++        self.assertEqual(scales.dtype, torch.uint8)
++        self.assertTrue(((scales.int() - 127).abs() <= 127).all().item())
++
++    def test_scale_choice_picks_finer_grid_when_it_wins(self):
++        from sglang.srt.layers.quantization.kvfp4_tensor import (
++            FP4MXBlock16KVQuantizeUtil,
++        )
++
++        # Block A: amax/6 = 1.03, just above a power of two. The finer scale
++        # (exponent 0, scale 1.0) clips the max 6.2 -> 6.0 but halves the grid
++        # step for the other 15 values, so it wins on round-trip error.
++        # Block B: amax/6 = 1.98. The finer scale would clip 11.9 -> 6.0, so
++        # the ceiling scale (exponent 1, scale 2.0) wins.
++        block_a = [6.2] + [0.3] * 7 + [-0.3] * 8
++        block_b = [11.9, -11.5] + [0.3] * 14
++        x = torch.tensor([block_a + block_b], dtype=torch.float32).view(1, 1, 32)
++
++        _, scales = FP4MXBlock16KVQuantizeUtil.batched_quantize(x)
++        # Stored scale is exponent + 127.
++        self.assertEqual(scales[0, 0].item(), 127)  # block A: exponent 0
++        self.assertEqual(scales[0, 1].item(), 128)  # block B: exponent 1
++
++    def test_all_zero_block_roundtrips(self):
++        from sglang.srt.layers.quantization.kvfp4_tensor import (
++            FP4MXBlock16KVQuantizeUtil,
++        )
++
++        x = torch.zeros(2, 4, 32, dtype=torch.bfloat16)
++        packed, scales = FP4MXBlock16KVQuantizeUtil.batched_quantize(x)
++        reconstructed = FP4MXBlock16KVQuantizeUtil.batched_dequantize(packed, scales)
++
++        self.assertTrue((reconstructed == 0).all().item())
++        self.assertTrue((packed == 0).all().item())
++        # amax = 0 hits the 1e-10 clamp: ceil(log2(1e-10/6)) = -33.
++        self.assertTrue((scales == 94).all().item())
++
+ 
+ if __name__ == "__main__":
+     unittest.main()

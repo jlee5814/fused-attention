@@ -1,0 +1,5 @@
+sgmx_check: exit 0, 29 s
+B_2048: exit 0, 12 s
+B_8192: exit 0, 30 s
+A_2048: exit 0, 34 s
+total: 106 s
