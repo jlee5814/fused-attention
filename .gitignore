@@ -4,3 +4,4 @@
 *.so
 *.so
 __pycache__/
+tools/sglang_k8v4/sglang-k8v4-recipe.tar.gz

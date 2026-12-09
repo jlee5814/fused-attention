@@ -1,0 +1,72 @@
+index, name, memory.total [MiB]
+0, NVIDIA H100 80GB HBM3, 81559 MiB
+info: downloading installer
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 3 components
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+Using CPython 3.12.3 interpreter at: /usr/local/bin/python3
+Creating virtual environment at: venv
+Activate with: source venv/bin/activate
+installing sglang from source (compiles Rust extensions; several minutes)
+ + yarl==1.25.1
+ + z3-solver==4.15.4.0
+ + zstandard==0.26.0
+ + pytest==9.2.0
+import ok: /workspace/k8v4/sg/python/sglang/__init__.py
+Fetching 10 files:   0%|          | 0/10 [00:00<?, ?it/s]Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Fetching 10 files:  40%|████      | 4/10 [00:00<00:00, 32.00it/s]Fetching 10 files:  80%|████████  | 8/10 [00:01<00:00,  3.86it/s]Fetching 10 files:  90%|█████████ | 9/10 [00:20<00:00,  3.86it/s]Fetching 10 files: 100%|██████████| 10/10 [00:21<00:00,  3.14s/it]Fetching 10 files: 100%|██████████| 10/10 [00:21<00:00,  2.18s/it]
+/workspace/.cache/huggingface/hub/models--Qwen--Qwen3-4B/snapshots/1cfa9a7208912126459214e8b04321603b3df60c
+date: 2026-12-09T01:09:15Z
+repo: git unavailable
+sglang: branch k8v4-recipe at afc82ceea2a2128694e855b3def8b9c44feda247
+tarball sha256: 53b6dfb13d8b69e490a142a5f84b1898e97eb0c303b15573da9d368c30ef8913
+gpus: NVIDIA H100 80GB HBM3, 81559 MiB, 595.112.07
+torch: 2.14.1+cu130 13.0  triton: 3.8.0
+transformers: 5.19.0
+model: Qwen/Qwen3-4B
+setup: 575 s (total 575 s)
